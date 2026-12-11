@@ -1,0 +1,168 @@
+# Entorno local completo. Se arranca con:
+#
+#   docker compose up -d --build
+#
+#   Airflow: http://localhost:8080    API: http://localhost:8000/api/v1/estado
+#
+# Para usar S3 de AWS y BigQuery de verdad, copia .env.example en .env y cambia las
+# variables (ver el README). Sin .env, todo funciona en local sin cuentas de nube.
+
+name: precios-carburantes
+
+# Configuración del ETL que comparten Airflow y la API («${VARIABLE:-valor}» significa:
+# el valor de la variable en .env o, si no está, el valor por defecto).
+x-configuracion-etl: &configuracion-etl
+  CARBURANTES_API_URL: ${CARBURANTES_API_URL:-}
+  ALMACEN: ${ALMACEN:-postgres}
+  DATABASE_URL: ${DATABASE_URL:-postgresql+psycopg://carburantes:carburantes@postgres:5432/carburantes}
+  BIGQUERY_PROYECTO: ${BIGQUERY_PROYECTO:-}
+  BIGQUERY_DATASET: ${BIGQUERY_DATASET:-carburantes}
+  GOOGLE_APPLICATION_CREDENTIALS: ${GOOGLE_APPLICATION_CREDENTIALS:-}
+  CALIDAD_MIN_ESTACIONES: ${CALIDAD_MIN_ESTACIONES:-7000}
+
+# Lo que comparten los contenedores de Airflow: la imagen, la configuración y las carpetas
+x-airflow: &airflow
+  build:
+    context: .
+    dockerfile: docker/airflow.Dockerfile
+  image: precios-carburantes-airflow
+  environment: &entorno-airflow
+    <<: *configuracion-etl
+    AIRFLOW__CORE__EXECUTOR: LocalExecutor # las tareas se ejecutan en el propio scheduler
+    AIRFLOW__CORE__SIMPLE_AUTH_MANAGER_ALL_ADMINS: "true" # sin usuario ni contraseña: solo en local
+    AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg://airflow:airflow@postgres:5432/airflow
+    AIRFLOW__CORE__LOAD_EXAMPLES: "false" # sin los DAG de ejemplo de Airflow
+    AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: "false" # al arrancar, el DAG carga el día de ayer
+    AIRFLOW__CORE__EXECUTION_API_SERVER_URL: http://airflow-apiserver:8080/execution/
+    AIRFLOW__API_AUTH__JWT_SECRET: ${AIRFLOW_JWT_SECRET:-cambia-este-secreto-fuera-de-local}
+    AIRFLOW__SCHEDULER__ENABLE_HEALTH_CHECK: "true"
+    # S3: por defecto, el simulador. Con S3_ENDPOINT_URL= (vacía) en .env se usa el de AWS.
+    S3_BUCKET: ${S3_BUCKET:-precios-carburantes}
+    S3_ENDPOINT_URL: ${S3_ENDPOINT_URL-http://s3:5000}
+    S3_CREAR_BUCKET: ${S3_CREAR_BUCKET:-true}
+    AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-local}
+    AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-local}
+    AWS_DEFAULT_REGION: ${AWS_DEFAULT_REGION:-eu-south-2}
+  volumes:
+    - ./dags:/opt/airflow/dags:ro # los cambios en el DAG se ven sin reconstruir la imagen
+    - ./credenciales:/opt/credenciales:ro # claves de Google Cloud, si se usa BigQuery
+    - airflow-logs:/opt/airflow/logs
+  depends_on: &dependencias-airflow
+    postgres:
+      condition: service_healthy
+    s3:
+      condition: service_healthy
+
+services:
+  # Postgres con dos bases de datos: la de Airflow y la del almacén (carburantes)
+  postgres:
+    image: postgres:17
+    environment:
+      POSTGRES_USER: airflow
+      POSTGRES_PASSWORD: airflow
+      POSTGRES_DB: airflow
+    volumes:
+      - postgres-datos:/var/lib/postgresql/data
+      - ./docker/postgres/init.sql:/docker-entrypoint-initdb.d/init.sql:ro # crea el almacén
+    ports:
+      - "5433:5432" # para consultar el almacén desde tu ordenador (psql, DBeaver...)
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "airflow"]
+      interval: 5s
+      retries: 10
+    restart: unless-stopped
+
+  # Simulador de S3 (moto), para no necesitar una cuenta de AWS. Guarda los datos en
+  # memoria: al pararlo se pierden, pero el almacén (Postgres) los conserva.
+  s3:
+    image: motoserver/moto:5.2.7
+    ports:
+      - "5001:5000" # el puerto 5000 lo usa AirPlay en macOS
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "--silent", "--output", "/dev/null", "http://localhost:5000/moto-api/"]
+      interval: 5s
+      retries: 10
+    restart: unless-stopped
+
+  # Prepara la base de datos de Airflow (crea o actualiza sus tablas) y termina
+  airflow-init:
+    <<: *airflow
+    command: version
+    environment:
+      <<: *entorno-airflow
+      _AIRFLOW_DB_MIGRATE: "true"
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  # La web de Airflow y la API que usan los demás componentes
+  airflow-apiserver:
+    <<: *airflow
+    command: api-server
+    ports:
+      - "8080:8080"
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "http://localhost:8080/api/v2/monitor/health"]
+      interval: 15s
+      timeout: 10s
+      retries: 10
+      start_period: 30s
+    restart: unless-stopped
+    depends_on:
+      <<: *dependencias-airflow
+      airflow-init:
+        condition: service_completed_successfully
+
+  # Decide qué ejecutar y cuándo, y ejecuta las tareas
+  airflow-scheduler:
+    <<: *airflow
+    command: scheduler
+    healthcheck:
+      test: ["CMD-SHELL", 'airflow jobs check --job-type SchedulerJob --hostname "$${HOSTNAME}"']
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+    restart: unless-stopped
+    depends_on:
+      <<: *dependencias-airflow
+      airflow-apiserver:
+        condition: service_healthy
+
+  # Lee la carpeta dags/ y registra los DAG en Airflow
+  airflow-dag-processor:
+    <<: *airflow
+    command: dag-processor
+    healthcheck:
+      test: ["CMD-SHELL", 'airflow jobs check --job-type DagProcessorJob --hostname "$${HOSTNAME}"']
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+    restart: unless-stopped
+    depends_on:
+      <<: *dependencias-airflow
+      airflow-init:
+        condition: service_completed_successfully
+
+  # La API en Flask que consulta el almacén
+  api:
+    build:
+      context: .
+      dockerfile: docker/api.Dockerfile
+    image: precios-carburantes-api
+    environment:
+      <<: *configuracion-etl
+    volumes:
+      - ./credenciales:/opt/credenciales:ro
+    ports:
+      - "8000:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: unless-stopped
+
+# Datos que sobreviven a «docker compose down» (se borran con «docker compose down -v»)
+volumes:
+  postgres-datos:
+  airflow-logs:

@@ -1,0 +1,17 @@
+.git
+.github
+.env
+credenciales
+tests
+infra
+**/__pycache__
+**/*.py[cod]
+*.egg-info
+.venv
+venv
+.pytest_cache
+.ruff_cache
+.coverage
+htmlcov
+logs
+airflow-home
