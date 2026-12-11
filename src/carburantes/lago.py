@@ -1,0 +1,74 @@
+"""Lago de datos en Amazon S3: guarda cada día en dos capas.
+
+  bruto/precios/fecha=2026-12-10/estaciones.json.gz          la respuesta de la API, tal cual
+  procesado/estaciones/fecha=2026-12-10/estaciones.parquet   las tablas ya limpias
+  procesado/precios/fecha=2026-12-10/precios.parquet
+
+Guardar la respuesta original permite volver a transformar cualquier día sin pedírselo otra
+vez al Ministerio. Las carpetas «fecha=...» son particiones que AWS Athena y Glue entienden.
+
+En local se usa un simulador de S3 (S3_ENDPOINT_URL). En AWS, boto3 (la librería oficial de
+AWS para Python) usa las credenciales habituales: un rol de IAM o las variables
+AWS_ACCESS_KEY_ID y AWS_SECRET_ACCESS_KEY.
+"""
+
+import gzip
+import io
+from datetime import date
+
+import boto3
+import pandas as pd
+
+from carburantes.config import Ajustes
+
+
+def clave_bruto(fecha: date) -> str:
+    """Ruta en S3 de la respuesta original de un día."""
+    return f"bruto/precios/fecha={fecha}/estaciones.json.gz"
+
+
+def clave_tabla(tabla: str, fecha: date) -> str:
+    """Ruta en S3 de una tabla limpia de un día ("estaciones" o "precios")."""
+    return f"procesado/{tabla}/fecha={fecha}/{tabla}.parquet"
+
+
+class LagoS3:
+    """Lee y escribe los datos de cada día en un bucket de S3."""
+
+    def __init__(self, ajustes: Ajustes):
+        self.bucket = ajustes.s3_bucket
+        self.region = ajustes.aws_region
+        self.cliente = boto3.client(
+            "s3", endpoint_url=ajustes.s3_endpoint_url, region_name=ajustes.aws_region
+        )
+
+    def crear_bucket(self) -> None:
+        """Crea el bucket si no existe. Solo se usa en local: en AWS ya está creado."""
+        existentes = [b["Name"] for b in self.cliente.list_buckets()["Buckets"]]
+        if self.bucket in existentes:
+            return
+        # Fuera de us-east-1, S3 pide indicar la región del bucket
+        opciones = {}
+        if self.region != "us-east-1":
+            opciones["CreateBucketConfiguration"] = {"LocationConstraint": self.region}
+        self.cliente.create_bucket(Bucket=self.bucket, **opciones)
+
+    def guardar_bruto(self, fecha: date, contenido: bytes) -> None:
+        """Guarda la respuesta de la API comprimida con gzip."""
+        self.cliente.put_object(
+            Bucket=self.bucket, Key=clave_bruto(fecha), Body=gzip.compress(contenido)
+        )
+
+    def leer_bruto(self, fecha: date) -> bytes:
+        objeto = self.cliente.get_object(Bucket=self.bucket, Key=clave_bruto(fecha))
+        return gzip.decompress(objeto["Body"].read())
+
+    def guardar_tabla(self, tabla: str, fecha: date, datos: pd.DataFrame) -> None:
+        """Guarda una tabla en Parquet, el formato habitual en datos (por columnas y comprimido)."""
+        self.cliente.put_object(
+            Bucket=self.bucket, Key=clave_tabla(tabla, fecha), Body=datos.to_parquet(index=False)
+        )
+
+    def leer_tabla(self, tabla: str, fecha: date) -> pd.DataFrame:
+        objeto = self.cliente.get_object(Bucket=self.bucket, Key=clave_tabla(tabla, fecha))
+        return pd.read_parquet(io.BytesIO(objeto["Body"].read()))
