@@ -1,6 +1,8 @@
 # Pipeline de precios de carburantes
 
 [![CI](https://github.com/AngelorumCSE/precios-carburantes-pipeline/actions/workflows/ci.yml/badge.svg)](https://github.com/AngelorumCSE/precios-carburantes-pipeline/actions/workflows/ci.yml)
+[![ETL diario](https://github.com/AngelorumCSE/precios-carburantes-pipeline/actions/workflows/etl-diario.yml/badge.svg)](https://github.com/AngelorumCSE/precios-carburantes-pipeline/actions/workflows/etl-diario.yml)
+[![Último día cargado](https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2FAngelorumCSE%2Fprecios-carburantes-pipeline%2Fmain%2Festado%2Fultima_carga.json)](https://precios-carburantes.vercel.app/api/v1/estado)
 ![Python](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)
 ![Apache Airflow](https://img.shields.io/badge/Apache_Airflow-3.4-017CEE?logo=apacheairflow&logoColor=white)
 ![Flask](https://img.shields.io/badge/Flask-3.1-000000?logo=flask&logoColor=white)
@@ -13,6 +15,9 @@ Cada mañana, este proyecto guarda los precios de todas las gasolineras de Espa�
 [gasolineras-cercanas](https://github.com/AngelorumCSE/gasolineras-cercanas): aquella web
 enseña los precios de ahora mismo y aquí se construye el histórico para poder analizarlo.
 
+La API está publicada en https://precios-carburantes.vercel.app y se actualiza sola cada
+mañana, sin coste (ver [En la nube, gratis](#en-la-nube-gratis)).
+
 > *English summary.* A daily batch pipeline for Spanish fuel prices. Every morning an Apache
 > Airflow 3 DAG pulls the official snapshot of all petrol stations from the Ministry's REST
 > API and keeps the raw JSON in Amazon S3. The data is turned into clean Parquet tables with
@@ -21,6 +26,10 @@ enseña los precios de ahora mismo y aquí se construye el histórico para poder
 > partition, so re-runs and backfills never duplicate anything. A small Flask API serves the
 > results. Locally it all runs with Docker Compose, with Postgres and an S3 emulator standing
 > in for the cloud, and GitHub Actions checks every push with a full end-to-end run in Docker.
+> The live version costs nothing: GitHub Actions runs the DAG every morning, Backblaze B2
+> serves as S3, BigQuery runs in its free sandbox and Vercel hosts the API in Frankfurt. The
+> Ministry only accepts connections from the EU, so the API also relays the daily download
+> for the US-based GitHub runners, accepting only Google-signed tokens from the ETL.
 
 ## Cómo funciona
 
@@ -93,6 +102,12 @@ Está publicado en dos dominios: `energia.serviciosmin.gob.es`, que es el que us
 y `sedeaplicaciones.minetur.gob.es`, que en diciembre de 2026 respondía con error 503. Se
 puede cambiar con la variable `CARBURANTES_API_URL`.
 
+Además, el servidor solo acepta conexiones desde la Unión Europea. En diciembre de 2026, una
+prueba con check-host.net desde unas 60 ubicaciones conectaba desde Alemania, Francia o
+Portugal y se quedaba sin respuesta desde Estados Unidos, Reino Unido o Suiza. Desde un
+ordenador en España no se nota, pero los servidores de GitHub Actions están en Estados
+Unidos (ver [En la nube, gratis](#en-la-nube-gratis)).
+
 ## Modelo de datos
 
 | Tabla | Una fila por | Columnas |
@@ -154,6 +169,67 @@ curl "http://localhost:8000/api/v1/gasolineras/baratas?producto=gasoleo_a&provin
 }
 ```
 
+## En la nube, gratis
+
+La versión publicada funciona sola, sin servidores propios y sin tarjeta de crédito. Se puede
+probar con estas direcciones:
+
+- https://precios-carburantes.vercel.app/api/v1/estado
+- https://precios-carburantes.vercel.app/api/v1/precios/provincias?producto=gasoleo_a
+- https://precios-carburantes.vercel.app/api/v1/gasolineras/baratas?producto=gasoleo_a&provincia=29&limite=5
+
+```mermaid
+flowchart LR
+  GH["GitHub Actions<br/>(cada mañana)"] --> DAG["DAG de Airflow"]
+  DAG -- "descarga por /ministerio" --> V["API en Vercel<br/>(Fráncfort)"]
+  V --> M["API del Ministerio<br/>(solo acepta la UE)"]
+  DAG --> B2[("Backblaze B2<br/>(API de S3)")]
+  DAG --> BQ[("BigQuery<br/>(sandbox)")]
+  BQ --> V
+```
+
+| Pieza | Servicio | Plan gratuito |
+|---|---|---|
+| Reloj del ETL | GitHub Actions | Sin coste en repositorios públicos |
+| Lago de datos | Backblaze B2, con su API de S3 | 10 GB |
+| Almacén | Sandbox de BigQuery | 10 GB y 1 TB de consultas al mes |
+| API | Vercel | Plan Hobby |
+
+GitHub Actions hace de reloj. Cada mañana, a las 7:17 en invierno y a las 8:17 en verano, el
+workflow `etl-diario.yml` instala Airflow y ejecuta el DAG con `airflow dags test`, que corre
+las cuatro tareas en la propia máquina de GitHub y termina con error si alguna falla. Así no
+hace falta un Airflow encendido todo el día: la máquina de GitHub dura unos minutos y se apaga
+al acabar. Antes de eso apunta el último día cargado en `estado/ultima_carga.json`, que es lo que enseña la insignia
+de arriba. Ese commit diario sirve también para otra cosa: GitHub desactiva los workflows
+programados de los repositorios públicos que pasan 60 días sin actividad.
+
+Para entrar en Google Cloud, el ETL no guarda ninguna clave. En cada ejecución GitHub firma un
+token que Google cambia por credenciales temporales de la cuenta de servicio
+`etl-carburantes` (Workload Identity Federation), y solo pueden hacerlo los workflows de este
+repositorio. Las claves del lago sí son secretos del repositorio, con permiso únicamente sobre
+su bucket.
+
+El sandbox de BigQuery no pide tarjeta, pero borra las tablas a los 60 días. Cada carga les
+alarga la caducidad, así que lo único que desaparece son las particiones de hace más de 60
+días. Y como el proyecto no usa DML, que el sandbox no permite, todo lo demás funciona igual
+que en un proyecto de pago.
+
+La API corre en Vercel como una función serverless en Fráncfort (`wsgi.py` y `vercel.json`).
+Ahí está la única clave del proyecto, la de la cuenta `api-carburantes`, que solo puede leer y
+lanzar consultas, guardada como secreto en Vercel.
+
+Queda el problema del Ministerio, que no responde fuera de la UE. Para eso la API tiene una
+ruta más, `/ministerio/...`, que repite la petición desde Fráncfort y devuelve la respuesta
+comprimida con gzip, porque Vercel no deja devolver más de 4,5 MB y el listado de un día ocupa
+unos 12. Para no ser un proxy abierto, solo atiende al ETL. Cada petición lleva un token de
+identidad firmado por Google para la cuenta `etl-carburantes`, que GitHub consigue con la
+misma federación, y el relevo comprueba la firma antes de hacer nada
+(`src/carburantes/relevo.py`).
+
+B2 tiene su propia manía. Al subir un archivo, boto3 pregunta antes si puede enviarlo
+(`Expect: 100-continue`), y B2 contesta con una cabecera de más que rompe la respuesta. El
+lago se salta esa pregunta, cosa que a S3 de AWS le da igual (ver `lago.py`).
+
 ## Ejecutar en local
 
 Hace falta Docker Desktop (o Docker con Compose) con al menos 4 GB de memoria.
@@ -193,7 +269,8 @@ Copia `.env.example` en `.env`, cambia las variables que se indican y vuelve a e
 Para S3, crea un bucket (por ejemplo en `eu-south-2`, la región de España) y un usuario de
 IAM con la política de `infra/aws/politica-iam-s3.json`, que solo deja leer y escribir en
 `bruto/` y `procesado/`. En `.env`, deja `S3_ENDPOINT_URL` vacía y pon el bucket y las
-claves.
+claves. Con otro servicio compatible, como Backblaze B2, pon además su dirección en
+`S3_ENDPOINT_URL`.
 
 Para BigQuery, crea una cuenta de servicio con los roles Editor de datos de BigQuery y
 Usuario de trabajos de BigQuery, y guarda su clave en `credenciales/` (ver
@@ -214,7 +291,7 @@ make estilo     # ruff
 Las pruebas no salen a Internet ni tocan la nube. La API del Ministerio se simula con
 `responses`, S3 con `moto` y BigQuery con un cliente de mentira, y como almacén se usa
 SQLite. Se prueban la limpieza de los datos, la calidad, las cargas repetidas, las consultas
-y cada ruta de la API. El DAG también se ejecuta entero, con `dag.test()`.
+y cada ruta de la API, relevo incluido. El DAG también se ejecuta entero, con `dag.test()`.
 
 En cada `push`, GitHub Actions pasa `ruff` y las pruebas con Airflow 3.4, y exige que
 cubran al menos el 90 % del código. Después levanta todo con Docker y una API del Ministerio
@@ -231,6 +308,7 @@ principio a fin, este es un buen orden:
 4. `lago.py` (S3) y la carpeta `almacen/`, con BigQuery, Postgres y las consultas comunes
    (en `base.py`).
 5. `api.py`, la API en Flask.
+6. `relevo.py`, el relevo hacia el Ministerio, y `wsgi.py`, la entrada de la API en Vercel.
 
 ## Estructura
 
@@ -246,15 +324,21 @@ src/carburantes/
   pipeline.py                    los cuatro pasos del ETL
   almacen/                       BigQuery, Postgres y las consultas de la API
   api.py                         la API en Flask
+  relevo.py                      relevo hacia el Ministerio, solo para el ETL
 tests/                           pruebas (pytest) y una respuesta de ejemplo de la API
 docker/                          Dockerfiles, inicio de Postgres y la prueba de la CI
 infra/aws/politica-iam-s3.json   permisos mínimos de IAM para el bucket
 docker-compose.yml               el entorno local completo
+.github/workflows/               la CI y el ETL diario
+estado/ultima_carga.json         último día cargado (lo escribe el ETL diario)
+wsgi.py, vercel.json             la API publicada en Vercel
 ```
 
 ## Ideas para seguir
 
 - Crear el bucket, el dataset y los permisos con Terraform.
-- Llevarlo a la nube con Cloud Composer o Amazon MWAA, y la API a Cloud Run.
+- Cambiar GitHub Actions por Cloud Composer o Amazon MWAA, si hiciera falta un Airflow
+  siempre encendido.
+- Quitar la última clave: Vercel también puede entrar en Google Cloud con tokens OIDC.
 - Un cuadro de mando en Looker Studio sobre las tablas de BigQuery.
 - Avisar por correo o por Slack cuando un día no pase la calidad.
