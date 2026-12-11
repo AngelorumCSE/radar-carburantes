@@ -1,8 +1,13 @@
 """Punto de entrada de la API en Vercel, donde está publicada la demo.
 
-Vercel busca un archivo wsgi.py con una variable «app» y lo sirve como una función serverless
-(la configuración está en vercel.json). En local y en Docker no se usa: allí la API arranca
-con gunicorn (ver docker/api.Dockerfile).
+Vercel busca un archivo wsgi.py con una variable «app» y lo sirve como una función serverless.
+En local y en Docker no se usa: allí la API arranca con gunicorn (ver docker/api.Dockerfile).
+
+La configuración está en vercel.json, que al ser JSON no admite comentarios. Tiene dos cosas.
+«regions» pone la función en Fráncfort (fra1), dentro de la UE, que es desde donde el
+Ministerio acepta conexiones. E «ignoreCommand» evita despliegues inútiles: si el último commit
+no toca el código de la API, como pasa con el commit diario de la insignia, Vercel no vuelve
+a desplegar.
 
 En Vercel no se pueden subir archivos de credenciales, así que la clave de la cuenta de
 servicio de BigQuery, que solo puede leer, llega en la variable GOOGLE_CREDENTIALS_JSON y se

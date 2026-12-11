@@ -67,6 +67,7 @@ class LagoS3:
         )
 
     def leer_bruto(self, fecha: date) -> bytes:
+        """Devuelve la respuesta original de un día, ya descomprimida."""
         objeto = self.cliente.get_object(Bucket=self.bucket, Key=clave_bruto(fecha))
         return gzip.decompress(objeto["Body"].read())
 
@@ -77,5 +78,6 @@ class LagoS3:
         )
 
     def leer_tabla(self, tabla: str, fecha: date) -> pd.DataFrame:
+        """Lee una tabla limpia de un día y la devuelve como DataFrame de pandas."""
         objeto = self.cliente.get_object(Bucket=self.bucket, Key=clave_tabla(tabla, fecha))
         return pd.read_parquet(io.BytesIO(objeto["Body"].read()))

@@ -37,7 +37,9 @@ from carburantes.config import Ajustes
     default_args={
         "retries": 3,  # si una tarea falla (por ejemplo, la API no responde), se repite 3 veces
         "retry_delay": timedelta(minutes=2),
-        "retry_exponential_backoff": True,  # con esperas cada vez más largas (2, 4 y 8 minutos)
+        # Cada espera dobla la anterior: 2, 4 y 8 minutos como poco, porque Airflow les suma
+        # un margen para que los reintentos de varias tareas no coincidan
+        "retry_exponential_backoff": 2.0,
     },
     params={
         "fecha": Param(
@@ -64,14 +66,17 @@ def precios_carburantes():
 
     @task
     def transformar(resumen: dict) -> dict:
+        """Convierte el JSON que dejó extraer en las tablas limpias y las guarda en S3."""
         return pipeline.transformar(resumen, Ajustes.desde_entorno())
 
     @task
     def validar(resumen: dict) -> dict:
+        """Revisa las tablas. Si algo no cuadra lanza un error y cargar no llega a ejecutarse."""
         return pipeline.validar(resumen, Ajustes.desde_entorno())
 
     @task
     def cargar(resumen: dict) -> dict:
+        """Sustituye ese día en el almacén, que es de donde lee la API."""
         return pipeline.cargar(resumen, Ajustes.desde_entorno())
 
     # Cada tarea recibe el resumen de la anterior: extraer -> transformar -> validar -> cargar

@@ -1,5 +1,8 @@
 """Pruebas de la API en Flask con un almacén SQLite con dos días cargados."""
 
+import html
+import re
+
 import pytest
 
 from carburantes.almacen.postgres import AlmacenPostgres
@@ -10,6 +13,16 @@ from carburantes.api import create_app
 def cliente(almacen_con_datos):
     """Cliente de pruebas de Flask: hace peticiones sin levantar un servidor."""
     return create_app(almacen_con_datos).test_client()
+
+
+def test_los_enlaces_de_la_portada_funcionan(cliente):
+    portada = cliente.get("/")
+    assert portada.mimetype == "text/html"
+    enlaces = re.findall(r'href="(/[^"]*)"', portada.text)
+    assert len(enlaces) == 5
+    for enlace in enlaces:
+        # En el HTML los «&» van escritos como «&amp;»
+        assert cliente.get(html.unescape(enlace)).status_code == 200, enlace
 
 
 def test_salud(cliente):

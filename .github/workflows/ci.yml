@@ -54,6 +54,7 @@ jobs:
         run: docker compose up -d
       - name: Esperar a que Airflow y la API respondan
         run: |
+          # Pregunta cada 5 segundos, 5 minutos como mucho
           for i in $(seq 60); do
             curl -fs http://localhost:8080/api/v2/monitor/health > /dev/null \
               && curl -fs http://localhost:8000/health > /dev/null && exit 0
@@ -70,6 +71,8 @@ jobs:
           docker compose exec -T airflow-scheduler airflow dags list | grep precios_carburantes
       - name: El DAG carga el día de ayer y la API lo devuelve
         run: |
+          # Al arrancar, el DAG se ejecuta solo. Se espera hasta 10 minutos a que la API tenga
+          # un día cargado y se comprueba que trae las 4 provincias del ejemplo
           for i in $(seq 60); do
             fecha=$(curl -fs http://localhost:8000/api/v1/estado | jq -r '.ultima_fecha')
             if [ "$fecha" != "null" ] && [ -n "$fecha" ]; then

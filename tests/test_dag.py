@@ -55,6 +55,7 @@ def test_calendario_y_reintentos():
     assert "Europe/Madrid" in repr(dag.timetable)
     assert dag.max_active_runs == 1
     assert all(tarea.retries == 3 for tarea in dag.tasks)
+    assert all(tarea.retry_exponential_backoff == 2.0 for tarea in dag.tasks)
 
 
 def test_ejecucion_completa(entorno, ajustes, aws):

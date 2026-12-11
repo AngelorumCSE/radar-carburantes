@@ -9,6 +9,10 @@
 
 name: precios-carburantes
 
+# Los bloques que empiezan por «x-» no son servicios: son trozos de configuración que se
+# escriben una vez y se reutilizan. «&nombre» le pone nombre a un bloque y «<<: *nombre» lo
+# copia donde haga falta.
+
 # Configuración del ETL que comparten Airflow y la API («${VARIABLE:-valor}» significa:
 # el valor de la variable en .env o, si no está, el valor por defecto).
 x-configuracion-etl: &configuracion-etl
@@ -36,7 +40,8 @@ x-airflow: &airflow
     AIRFLOW__CORE__EXECUTION_API_SERVER_URL: http://airflow-apiserver:8080/execution/
     AIRFLOW__API_AUTH__JWT_SECRET: ${AIRFLOW_JWT_SECRET:-cambia-este-secreto-fuera-de-local}
     AIRFLOW__SCHEDULER__ENABLE_HEALTH_CHECK: "true"
-    # S3: por defecto, el simulador. Con S3_ENDPOINT_URL= (vacía) en .env se usa el de AWS.
+    # S3: por defecto, el simulador. Con S3_ENDPOINT_URL= (vacía) en .env se usa el de AWS;
+    # por eso esa variable lleva «-» y no «:-», que trataría la vacía como si no existiera.
     S3_BUCKET: ${S3_BUCKET:-precios-carburantes}
     S3_ENDPOINT_URL: ${S3_ENDPOINT_URL-http://s3:5000}
     S3_CREAR_BUCKET: ${S3_CREAR_BUCKET:-true}

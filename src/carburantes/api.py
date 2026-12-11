@@ -1,5 +1,6 @@
 """API REST en Flask para consultar los precios que carga el ETL.
 
+    GET /                             portada con enlaces de ejemplo (la única en HTML)
     GET /health                       comprueba que el servicio está en marcha
     GET /api/v1/estado                almacén en uso y último día cargado
     GET /api/v1/productos             carburantes y sus identificadores
@@ -10,8 +11,8 @@
     GET /ministerio/...               relevo hacia la API del Ministerio, solo para el ETL
                                       (ver relevo.py)
 
-Si no se indica la fecha (?fecha=AAAA-MM-DD), se usa el último día cargado. Todas las
-respuestas, también los errores, son JSON. En Docker se sirve con gunicorn:
+Si no se indica la fecha (?fecha=AAAA-MM-DD), se usa el último día cargado. Salvo la portada,
+todas las respuestas son JSON, también los errores. En Docker se sirve con gunicorn:
     gunicorn "carburantes.api:create_app()"
 """
 
@@ -29,6 +30,37 @@ from carburantes.relevo import relevo
 # Todas las rutas de datos empiezan por /api/v1
 rutas = Blueprint("api", __name__, url_prefix="/api/v1")
 
+# La portada. Quien abre la dirección de la API en el navegador no sabe qué rutas hay, así
+# que se encuentra una página con unas cuantas consultas de ejemplo para pinchar.
+PORTADA = """<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Precios de carburantes de España</title>
+</head>
+<body style="font-family: system-ui, sans-serif; max-width: 42rem; margin: 2rem auto;
+             padding: 0 1rem; line-height: 1.5">
+<h1>Precios de carburantes de España</h1>
+<p>Cada mañana, un ETL en Airflow descarga de la API del Ministerio los precios del día
+anterior en todas las gasolineras de España. Esta API en Flask los sirve en JSON. Algunas
+consultas para probar:</p>
+<ul>
+<li><a href="/api/v1/estado">El último día cargado</a></li>
+<li><a href="/api/v1/productos">Los carburantes y sus identificadores</a></li>
+<li><a href="/api/v1/precios/provincias?producto=gasoleo_a">
+    El precio del gasóleo A en cada provincia</a></li>
+<li><a href="/api/v1/precios/evolucion?producto=gasoleo_a&amp;provincia=29">
+    La evolución del gasóleo A en Málaga</a></li>
+<li><a href="/api/v1/gasolineras/baratas?producto=gasolina_95_e5&amp;provincia=28&amp;limite=5">
+    Las cinco gasolineras de Madrid con la gasolina 95 más barata</a></li>
+</ul>
+<p>El código y la explicación están en
+<a href="https://github.com/AngelorumCSE/precios-carburantes-pipeline">GitHub</a>.</p>
+</body>
+</html>
+"""
+
 
 def create_app(almacen: Almacen | None = None, ajustes: Ajustes | None = None) -> Flask:
     """Crea la aplicación. Las pruebas le pasan un almacén con datos de ejemplo."""
@@ -42,8 +74,13 @@ def create_app(almacen: Almacen | None = None, ajustes: Ajustes | None = None) -
     app.register_blueprint(rutas)
     app.register_blueprint(relevo)
 
+    @app.get("/")
+    def portada():
+        return PORTADA  # Flask envía un texto como HTML
+
     @app.get("/health")
     def salud():
+        """Para saber si el servicio está en pie (lo usan Docker y la CI)."""
         return {"estado": "ok"}
 
     @app.errorhandler(HTTPException)
@@ -65,6 +102,7 @@ def a_json(valor):
 
 
 def almacen() -> Almacen:
+    """El almacén que create_app guardó en la aplicación."""
     return current_app.extensions["almacen"]
 
 
@@ -116,6 +154,7 @@ def redondear(filas: list[dict]) -> list[dict]:
 
 @rutas.get("/estado")
 def estado():
+    """Qué almacén se está usando y hasta qué día hay datos."""
     return {"almacen": almacen().nombre, "ultima_fecha": almacen().ultima_fecha()}
 
 
@@ -127,6 +166,7 @@ def productos():
 
 @rutas.get("/precios/provincias")
 def precio_por_provincia():
+    """Precio medio, mínimo y máximo de un carburante en cada provincia un día."""
     producto = parametro_producto()
     fecha = parametro_fecha("fecha", por_defecto=ultima_fecha())
     filas = almacen().precio_por_provincia(fecha, producto)
@@ -135,6 +175,7 @@ def precio_por_provincia():
 
 @rutas.get("/precios/evolucion")
 def evolucion():
+    """El precio de un carburante día a día. Si no se pide otro periodo, los últimos 30 días."""
     producto = parametro_producto()
     provincia = parametro_provincia()
     hasta = parametro_fecha("hasta", por_defecto=ultima_fecha())
@@ -153,6 +194,7 @@ def evolucion():
 
 @rutas.get("/gasolineras/baratas")
 def mas_baratas():
+    """Las gasolineras con el carburante más barato, en toda España o en una provincia."""
     producto = parametro_producto()
     provincia = parametro_provincia()
     fecha = parametro_fecha("fecha", por_defecto=ultima_fecha())
@@ -170,6 +212,7 @@ def mas_baratas():
 
 @rutas.get("/gasolineras/<ideess>")
 def gasolinera(ideess: str):
+    """La ficha de una gasolinera con todos sus precios de un día."""
     fecha = parametro_fecha("fecha", por_defecto=ultima_fecha())
     datos = almacen().gasolinera(ideess, fecha)
     if datos is None:

@@ -17,6 +17,7 @@ permissions:
   contents: write # para guardar en estado/ el último día cargado
   id-token: write # para entrar en Google Cloud sin claves (Workload Identity Federation)
 
+# Si se lanzan dos ejecuciones a la vez, la segunda espera a que acabe la primera
 concurrency: etl-diario
 
 env:
@@ -41,6 +42,7 @@ jobs:
       # las necesita y algunos servicios compatibles no las aceptan)
       AWS_REQUEST_CHECKSUM_CALCULATION: when_required
       AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
+      # Dónde está el DAG, y que Airflow no cargue sus DAG de ejemplo
       AIRFLOW__CORE__DAGS_FOLDER: ${{ github.workspace }}/dags
       AIRFLOW__CORE__LOAD_EXAMPLES: "false"
     steps:
@@ -49,6 +51,8 @@ jobs:
         with:
           python-version: ${{ env.PYTHON_VERSION }}
           cache: pip
+      # Con las restricciones oficiales de Airflow, que fijan versiones de todas las librerías
+      # que se sabe que funcionan juntas (las mismas que usan las imágenes de Docker)
       - name: Instalar Airflow y el proyecto
         run: >-
           pip install "apache-airflow==${AIRFLOW_VERSION}" .
@@ -75,7 +79,9 @@ jobs:
           # Airflow necesita su base de datos de metadatos; aquí basta un SQLite de usar y tirar
           airflow db migrate
           # «dags test» ejecuta las cuatro tareas en esta máquina, sin scheduler, y termina con
-          # error si alguna falla. Con «fecha» procesa ese día; sin ella, el de ayer
+          # error si alguna falla. Con «fecha» procesa ese día. Sin ella, el que marca el
+          # calendario del DAG: el de ayer (o el de anteayer, si alguien lo lanza a mano antes
+          # de las 7:00 de Madrid)
           if [ -n "$FECHA" ]; then
             airflow dags test precios_carburantes --conf "$(jq -cn --arg fecha "$FECHA" '{fecha: $fecha}')"
           else
@@ -91,7 +97,8 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add estado/ultima_carga.json
+          # Si se ha vuelto a cargar un día que ya estaba, el archivo no cambia y no hay commit
           if git diff --cached --quiet; then exit 0; fi
           git commit -m "Último día cargado: $(jq -r .message estado/ultima_carga.json)"
-          git pull --rebase
+          git pull --rebase # por si alguien ha subido algo mientras se ejecutaba el DAG
           git push

@@ -15,8 +15,9 @@ Cada mañana, este proyecto guarda los precios de todas las gasolineras de Espa�
 [gasolineras-cercanas](https://github.com/AngelorumCSE/gasolineras-cercanas): aquella web
 enseña los precios de ahora mismo y aquí se construye el histórico para poder analizarlo.
 
-La API está publicada en https://precios-carburantes.vercel.app y se actualiza sola cada
-mañana, sin coste (ver [En la nube, gratis](#en-la-nube-gratis)).
+La API está publicada en https://precios-carburantes.vercel.app, con unas cuantas consultas
+de ejemplo en la portada, y se actualiza sola cada mañana sin coste (ver
+[En la nube, gratis](#en-la-nube-gratis)).
 
 > *English summary.* A daily batch pipeline for Spanish fuel prices. Every morning an Apache
 > Airflow 3 DAG pulls the official snapshot of all petrol stations from the Ministry's REST API
@@ -38,7 +39,7 @@ flowchart LR
   M["API REST del Ministerio"] --> X
   subgraph dag ["DAG de Airflow (cada mañana)"]
     direction LR
-    X[extraer] --> T[transformar] --> V[validar] --> C[cargar]
+    X[extraer] --> T[transformar] --> V[validar] -->|si pasa la calidad| C[cargar]
   end
   X -.->|JSON bruto| S3[("Lago de datos en S3")]
   T -.->|Parquet| S3
@@ -75,6 +76,9 @@ cambia la limpieza, se reprocesa desde S3 sin volver a pedir nada al Ministerio.
 Antes de publicar, `validar` comprueba que los datos son del día pedido, que no faltan
 gasolineras, que no hay duplicados y que no se han descartado demasiados precios. Es el
 patrón write-audit-publish: si algo falla, la API sigue enseñando los datos de antes.
+
+Si una tarea falla, por ejemplo porque el Ministerio no responde, Airflow la repite hasta
+tres veces. Cada espera dobla la anterior: 2, 4 y 8 minutos como poco.
 
 En BigQuery las tablas están particionadas por día y agrupadas (clustering) por provincia y
 carburante. Cada carga sustituye solo la partición de su día (`precios$20261210` con
@@ -158,8 +162,9 @@ ORDER BY precio_medio;
 
 ## La API
 
-Si no se indica `fecha=AAAA-MM-DD`, las rutas usan el último día cargado. Todas las
-respuestas, también los errores, son JSON.
+Si no se indica `fecha=AAAA-MM-DD`, las rutas usan el último día cargado. Las respuestas son
+JSON, también los errores. Lo único en HTML es la portada (`/`), una página con enlaces a
+consultas de ejemplo para quien llega desde el navegador.
 
 | Ruta | Qué devuelve |
 |---|---|
@@ -237,7 +242,7 @@ sequenceDiagram
   GH->>G: token OIDC de esta ejecución
   G-->>GH: credenciales temporales y token de identidad
   GH->>V: extraer pide /ministerio/... con el token
-  V->>G: comprueba la firma del token
+  V->>G: pide las claves públicas y comprueba la firma
   V->>M: la misma petición, desde Fráncfort
   M-->>V: el día entero (unos 12 MB de JSON)
   V-->>GH: el JSON comprimido (menos de 1 MB)
@@ -282,6 +287,16 @@ consigue con la misma federación, y el relevo comprueba la firma antes de hacer
 B2 tiene su propia manía. Al subir un archivo, boto3 pregunta antes si puede enviarlo
 (`Expect: 100-continue`), y B2 contesta con una cabecera de más que rompe la respuesta. El
 lago se salta esa pregunta, cosa que a S3 de AWS le da igual (ver `lago.py`).
+
+Por si quieres montarlo igual, esto es lo que hay configurado en cada sitio. El dataset y
+las tablas de BigQuery no están en la lista porque los crea el ETL la primera vez.
+
+| Dónde | Qué hay |
+|---|---|
+| GitHub | Variables del repositorio con el proyecto de Google, el proveedor y la cuenta de la federación, el bucket con su dirección y su región, y la dirección del relevo. Como secretos, solo las dos claves del lago. Los nombres están en `etl-diario.yml` |
+| Google Cloud | Un proyecto con BigQuery en modo sandbox, dos cuentas de servicio (`etl-carburantes`, que escribe, y `api-carburantes`, que solo lee) y la federación que deja a este repositorio usar la primera |
+| Vercel | El proyecto enlazado al repositorio y cuatro variables: `ALMACEN`, `BIGQUERY_PROYECTO`, `RELEVO_CUENTA` y `GOOGLE_CREDENTIALS_JSON` |
+| Backblaze B2 | Un bucket y una clave de aplicación que solo sirve para ese bucket |
 
 ## Ejecutar en local
 
@@ -381,18 +396,28 @@ flowchart LR
 
 ## Cómo leer el código
 
-Cada archivo empieza con un comentario que explica para qué sirve. Para seguir un día de
-principio a fin, este es un buen orden:
+Cada archivo empieza con un comentario que explica para qué sirve. Este es el mapa de quién
+llama a quién:
 
-1. `dags/precios_carburantes.py`, el DAG y sus cuatro tareas.
-2. `src/carburantes/pipeline.py`, los cuatro pasos.
-3. `extraccion.py`, `transformacion.py` y `calidad.py`, en el orden en que se usan.
-4. `lago.py` (S3) y la carpeta `almacen/`, con BigQuery, Postgres y las consultas comunes
-   (en `base.py`).
-5. `api.py`, la API en Flask.
-6. Lo que solo usa la versión publicada: `relevo.py`, el relevo hacia el Ministerio;
-   `wsgi.py`, la entrada de la API en Vercel, y `estado.py`, que escribe la insignia del
-   último día cargado.
+```mermaid
+flowchart TD
+  DAG["dags/precios_carburantes.py<br/>el DAG y sus cuatro tareas"] --> PIPE["pipeline.py<br/>los cuatro pasos"]
+  PIPE --> EXT["extraccion.py<br/>descarga del Ministerio"]
+  PIPE --> TRA["transformacion.py<br/>del JSON a las tablas"]
+  PIPE --> CAL["calidad.py<br/>comprobaciones"]
+  PIPE --> LAGO["lago.py<br/>S3"]
+  PIPE --> ALM["almacen/<br/>BigQuery o Postgres"]
+  WSGI["wsgi.py<br/>entrada en Vercel"] --> API["api.py<br/>la API en Flask"]
+  API --> ALM
+  API --> REL["relevo.py<br/>relevo hacia el Ministerio"]
+  EST["estado.py<br/>la insignia"] --> ALM
+```
+
+Para seguir un día de principio a fin, empieza por el DAG y baja por las flechas.
+`pipeline.py` llama a `extraccion.py`, `transformacion.py` y `calidad.py`, en ese orden, y va
+dejando los datos en el lago hasta que el almacén los publica. De ahí los lee `api.py`. Lo
+demás (`relevo.py`, `wsgi.py` y `estado.py`) solo lo usa la versión publicada. En el dibujo
+faltan `config.py`, que lo usan casi todos, y `productos.py`, el catálogo de carburantes.
 
 ## Estructura
 
