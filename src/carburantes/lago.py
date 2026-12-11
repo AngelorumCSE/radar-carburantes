@@ -10,7 +10,8 @@ Glue, por si algún día se quiere consultar el lago directamente.
 
 En local, S3_ENDPOINT_URL apunta a un simulador de S3. En AWS, boto3 coge las credenciales de
 siempre, que pueden ser un rol de IAM o las variables AWS_ACCESS_KEY_ID y
-AWS_SECRET_ACCESS_KEY.
+AWS_SECRET_ACCESS_KEY. Con otro servicio compatible con S3, como Backblaze B2, basta con
+poner su dirección en S3_ENDPOINT_URL.
 """
 
 import gzip
@@ -19,6 +20,7 @@ from datetime import date
 
 import boto3
 import pandas as pd
+from botocore.handlers import add_expect_header
 
 from carburantes.config import Ajustes
 
@@ -42,6 +44,10 @@ class LagoS3:
         self.cliente = boto3.client(
             "s3", endpoint_url=ajustes.s3_endpoint_url, region_name=ajustes.aws_region
         )
+        # Al subir un archivo, boto3 pregunta antes si puede enviarlo («Expect: 100-continue»).
+        # Backblaze B2 contesta a esa pregunta con una cabecera de más, la respuesta llega
+        # rota y la subida falla. Sin la pregunta funciona igual, también en S3 de AWS.
+        self.cliente.meta.events.unregister("before-call.s3", add_expect_header)
 
     def crear_bucket(self) -> None:
         """Crea el bucket si no existe. Solo hace falta en local; en AWS ya estará creado."""

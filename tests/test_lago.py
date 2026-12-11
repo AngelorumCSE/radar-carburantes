@@ -26,6 +26,17 @@ def test_claves_con_particiones_por_fecha():
     assert clave_tabla("precios", DIA) == "procesado/precios/fecha=2026-12-10/precios.parquet"
 
 
+def test_sube_sin_preguntar_antes_por_el_100_continue(lago):
+    # Backblaze B2 responde mal a «Expect: 100-continue» (ver lago.py)
+    enviadas = {}
+    lago.cliente.meta.events.register(
+        "before-sign.s3.PutObject", lambda request, **_: enviadas.update(request.headers)
+    )
+    lago.guardar_bruto(DIA, b"{}")
+    assert enviadas  # la subida ha pasado por aquí
+    assert "Expect" not in enviadas
+
+
 def test_capa_bruta_comprimida(lago):
     contenido = como_bytes(respuesta_api())
     lago.guardar_bruto(DIA, contenido)
