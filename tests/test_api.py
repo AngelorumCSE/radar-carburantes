@@ -121,6 +121,24 @@ def test_antes_de_la_primera_carga(ajustes):
     assert "Todavía no hay datos" in respuesta.json["error"]
 
 
-def test_los_errores_tambien_son_json(cliente):
-    assert cliente.get("/api/v1/no-existe").json["error"]
-    assert cliente.post("/api/v1/productos").status_code == 405
+def test_los_errores_de_flask_salen_en_json_y_en_espanol(cliente):
+    no_existe = cliente.get("/api/v1/no-existe")
+    assert no_existe.status_code == 404
+    assert no_existe.json == {
+        "error": "Esa dirección no existe. En la portada (/) hay consultas de ejemplo"
+    }
+    otro_metodo = cliente.post("/api/v1/productos")
+    assert otro_metodo.status_code == 405
+    assert otro_metodo.json == {"error": "Esta API solo admite peticiones GET"}
+
+
+def test_un_fallo_inesperado_responde_500_en_json(almacen_con_datos, monkeypatch):
+    def romperse():
+        raise RuntimeError("sin conexión con el almacén")
+
+    monkeypatch.setattr(almacen_con_datos, "ultima_fecha", romperse)
+    aplicacion = create_app(almacen_con_datos)
+    aplicacion.testing = False  # como en producción: el fallo no llega hasta la prueba
+    respuesta = aplicacion.test_client().get("/api/v1/estado")
+    assert respuesta.status_code == 500
+    assert respuesta.json == {"error": "Ha fallado algo en el servidor"}

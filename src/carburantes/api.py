@@ -30,6 +30,14 @@ from carburantes.relevo import relevo
 # Todas las rutas de datos empiezan por /api/v1
 rutas = Blueprint("api", __name__, url_prefix="/api/v1")
 
+# Flask escribe en inglés los errores que genera él solo, como el de una ruta que no existe.
+# Aquí están en español, igual que los mensajes que escribe la propia API.
+ERRORES_DE_FLASK = {
+    404: "Esa dirección no existe. En la portada (/) hay consultas de ejemplo",
+    405: "Esta API solo admite peticiones GET",
+    500: "Ha fallado algo en el servidor",
+}
+
 # La portada. Quien abre la dirección de la API en el navegador no sabe qué rutas hay, así
 # que se encuentra una página con unas cuantas consultas de ejemplo para pinchar.
 PORTADA = """<!doctype html>
@@ -86,7 +94,12 @@ def create_app(almacen: Almacen | None = None, ajustes: Ajustes | None = None) -
     @app.errorhandler(HTTPException)
     def error_en_json(error):
         """Los errores (400, 404...) también en JSON: {"error": "qué ha pasado"}."""
-        return {"error": error.description}, error.code
+        mensaje = error.description
+        # Si el mensaje es el que trae Flask de fábrica, se cambia por el de aquí. Los que
+        # escribe la API con abort(404, "...") son distintos y se quedan como están.
+        if mensaje == type(error).description:
+            mensaje = ERRORES_DE_FLASK.get(error.code, mensaje)
+        return {"error": mensaje}, error.code
 
     return app
 

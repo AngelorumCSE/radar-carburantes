@@ -33,7 +33,9 @@ from carburantes.config import Ajustes
     schedule=CronDataIntervalTimetable("0 7 * * *", timezone="Europe/Madrid"),
     start_date=pendulum.datetime(2026, 12, 1, tz="Europe/Madrid"),
     catchup=False,  # los días pasados no se rellenan solos; para eso está el backfill
-    max_active_runs=1,  # un día detrás de otro, para no saturar la API del Ministerio
+    # Un día detrás de otro, para no saturar la API del Ministerio. Los backfill no miran este
+    # límite, llevan el suyo (ver «cargar-dias» en el Makefile)
+    max_active_runs=1,
     default_args={
         "retries": 3,  # si una tarea falla (por ejemplo, la API no responde), se repite 3 veces
         "retry_delay": timedelta(minutes=2),

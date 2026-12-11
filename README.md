@@ -302,7 +302,7 @@ docker compose up -d --build     # o: make arrancar
 ```
 
 - Airflow: http://localhost:8080 (en local se entra sin usuario ni contraseña).
-- API: http://localhost:8000/api/v1/estado
+- API: http://localhost:8000 (la portada, con consultas de ejemplo).
 - Almacén (Postgres): `localhost:5433`, con base de datos, usuario y contraseña
   `carburantes`.
 
@@ -331,11 +331,16 @@ flowchart LR
 Al arrancar, el DAG ya está activo y carga el día de ayer (necesita Internet). Con datos
 reales cada día tarda menos de un minuto: el 10 de diciembre de 2026 dejó 11.559
 gasolineras y 43.159 precios de 52 provincias (con Ceuta y Melilla), sin ningún precio
-descartado. Para cargar días pasados con un backfill de Airflow:
+descartado. Para cargar días pasados con un backfill de Airflow, que los procesa de uno en
+uno:
 
 ```bash
 make cargar-dias DESDE=2026-11-01 HASTA=2026-11-30
 ```
+
+Así queda el DAG en Airflow después de cargar los diez primeros días de diciembre:
+
+![El DAG precios_carburantes en Airflow, con sus diez ejecuciones en verde](docs/airflow.png)
 
 Para volver a procesar un día concreto, lanza el DAG desde Airflow con el parámetro `fecha`,
 o desde la terminal:
@@ -432,6 +437,7 @@ src/carburantes/
   estado.py                      la insignia del último día cargado
 tests/                           pruebas (pytest) y una respuesta de ejemplo de la API
 docker/                          Dockerfiles, inicio de Postgres y la prueba de la CI
+docs/airflow.png                 la captura de Airflow de este README
 infra/aws/politica-iam-s3.json   permisos mínimos de IAM para el bucket
 docker-compose.yml               el entorno local completo
 .github/workflows/               la CI y el ETL diario

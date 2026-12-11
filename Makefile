@@ -28,6 +28,8 @@ parar:  # para los contenedores (los datos de Postgres se conservan)
 #   make cargar-dias DESDE=2026-11-01 HASTA=2026-11-30
 # La hora de --to-date hace falta porque Airflow toma una fecha sin hora como las 00:00 y
 # la ejecución de cada día empieza a las 7:00: sin ella, el último día quedaría fuera.
+# Un backfill lanza hasta 10 días a la vez, aunque el DAG tenga max_active_runs=1. Con
+# --max-active-runs 1 van de uno en uno, para no pedirle al Ministerio diez días de golpe.
 cargar-dias:
 	docker compose exec airflow-scheduler airflow backfill create --dag-id precios_carburantes \
-		--from-date $(DESDE) --to-date "$(HASTA)T23:59:59+01:00"
+		--from-date $(DESDE) --to-date "$(HASTA)T23:59:59+01:00" --max-active-runs 1

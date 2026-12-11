@@ -14,6 +14,7 @@ AWS_SECRET_ACCESS_KEY. Con otro servicio compatible con S3, como Backblaze B2, b
 poner su dirección en S3_ENDPOINT_URL.
 """
 
+import contextlib
 import gzip
 import io
 from datetime import date
@@ -51,14 +52,15 @@ class LagoS3:
 
     def crear_bucket(self) -> None:
         """Crea el bucket si no existe. Solo hace falta en local; en AWS ya estará creado."""
-        existentes = [b["Name"] for b in self.cliente.list_buckets()["Buckets"]]
-        if self.bucket in existentes:
-            return
         # Fuera de us-east-1, S3 pide indicar la región del bucket
         opciones = {}
         if self.region != "us-east-1":
             opciones["CreateBucketConfiguration"] = {"LocationConstraint": self.region}
-        self.cliente.create_bucket(Bucket=self.bucket, **opciones)
+        # Se intenta crear sin mirar antes si existe, y si ya estaba creado se ignora el error.
+        # Mirar primero y crear después falla cuando dos tareas arrancan a la vez: las dos ven
+        # que no existe y la segunda en crearlo se encuentra con que ya está.
+        with contextlib.suppress(self.cliente.exceptions.BucketAlreadyOwnedByYou):
+            self.cliente.create_bucket(Bucket=self.bucket, **opciones)
 
     def guardar_bruto(self, fecha: date, contenido: bytes) -> None:
         """Guarda la respuesta de la API comprimida con gzip."""

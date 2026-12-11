@@ -15,8 +15,8 @@ def lago(ajustes, aws) -> LagoS3:
     return lago
 
 
-def test_crea_el_bucket_en_su_region_una_sola_vez(lago):
-    lago.crear_bucket()  # la segunda vez no hace nada
+def test_crea_el_bucket_en_su_region_y_repetirlo_no_falla(lago):
+    lago.crear_bucket()  # el fixture ya lo ha creado: la segunda vez no pasa nada
     region = lago.cliente.get_bucket_location(Bucket=lago.bucket)["LocationConstraint"]
     assert region == "eu-south-2"
 
