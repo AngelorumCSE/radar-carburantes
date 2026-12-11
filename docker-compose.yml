@@ -170,7 +170,7 @@ services:
       airflow-init:
         condition: service_completed_successfully
 
-  # La API en Flask que consulta el almacén
+  # La API en Flask, que consulta el almacén y MongoDB
   api:
     build:
       context: .

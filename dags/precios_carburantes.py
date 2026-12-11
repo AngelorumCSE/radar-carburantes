@@ -1,5 +1,5 @@
 """
-### Precios de carburantes, ETL diario
+### Radar de carburantes: el ETL diario
 
 Cada día a las 7:00, hora de Madrid, descarga de la API del Ministerio los precios del día
 anterior en todas las gasolineras de España y los deja listos para consultar.

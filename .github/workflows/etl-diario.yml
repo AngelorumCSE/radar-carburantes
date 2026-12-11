@@ -1,7 +1,8 @@
-# Cada mañana, GitHub Actions ejecuta el DAG de Airflow contra el lago de datos y BigQuery de
-# verdad. GitHub hace de reloj, así que no hace falta tener Airflow encendido todo el día: la
-# ejecución dura unos minutos y cuesta 0 €. La configuración (proyecto, bucket...) está en las
-# variables del repositorio, y las claves del lago y la dirección de MongoDB, en sus secretos.
+# Cada mañana, GitHub Actions ejecuta el DAG de Airflow contra el lago de datos, BigQuery y
+# MongoDB Atlas de verdad. GitHub hace de reloj, así que no hace falta tener Airflow encendido
+# todo el día: la ejecución dura unos minutos y cuesta 0 €. La configuración (proyecto,
+# bucket...) está en las variables del repositorio, y las claves del lago y la dirección de
+# MongoDB, en sus secretos.
 name: ETL diario
 
 on:

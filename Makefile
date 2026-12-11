@@ -18,10 +18,10 @@ estilo:  # revisa el estilo del código
 	ruff check .
 	ruff format --check .
 
-arrancar:  # levanta Airflow, Postgres, el simulador de S3 y la API
+arrancar:  # levanta Airflow, Postgres, MongoDB, el simulador de S3 y la API
 	docker compose up -d --build
 
-parar:  # para los contenedores (los datos de Postgres se conservan)
+parar:  # para los contenedores (los datos de Postgres y MongoDB se conservan)
 	docker compose down
 
 # Carga días pasados con un backfill de Airflow. Ejemplo:

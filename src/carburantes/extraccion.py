@@ -20,7 +20,7 @@ import requests
 CABECERAS = {
     "Accept": "application/json",
     # Para que el Ministerio sepa quién hace la petición
-    "User-Agent": "precios-carburantes (+https://github.com/AngelorumCSE/precios-carburantes-pipeline)",
+    "User-Agent": "radar-carburantes (+https://github.com/AngelorumCSE/radar-carburantes)",
 }
 
 

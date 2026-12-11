@@ -1,13 +1,14 @@
-# Descripción del paquete de Python «precios-carburantes» y configuración de sus herramientas.
+# Descripción del paquete de Python «radar-carburantes» y configuración de sus herramientas.
+# El código se importa como «carburantes» (carpeta src/carburantes).
 
 [build-system]
 requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "precios-carburantes"
+name = "radar-carburantes"
 version = "1.0.0"
-description = "ETL diario de los precios de carburantes de España con Airflow, S3 y BigQuery, y una API REST en Flask."
+description = "Los precios de todas las gasolineras de España cada día: ETL con Airflow, S3, BigQuery y MongoDB, y una API REST en Flask."
 readme = "README.md"
 requires-python = ">=3.12"
 # Librerías que necesitan el ETL y la API. Las versiones exactas las fijan las restricciones

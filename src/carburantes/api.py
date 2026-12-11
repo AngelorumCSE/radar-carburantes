@@ -32,7 +32,7 @@ from werkzeug.exceptions import HTTPException
 
 from carburantes.almacen import Almacen, crear_almacen
 from carburantes.config import Ajustes
-from carburantes.fichas import abrir_coleccion
+from carburantes.fichas import abrir_coleccion, buscar_cerca
 from carburantes.productos import POR_ID, PRODUCTOS
 from carburantes.relevo import relevo
 from carburantes.transformacion import LATITUD_ESPANA, LONGITUD_ESPANA
@@ -55,14 +55,14 @@ PORTADA = """<!doctype html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Precios de carburantes de España</title>
+<title>Radar de carburantes</title>
 </head>
 <body style="font-family: system-ui, sans-serif; max-width: 42rem; margin: 2rem auto;
              padding: 0 1rem; line-height: 1.5">
-<h1>Precios de carburantes de España</h1>
-<p>Cada mañana, un ETL en Airflow descarga de la API del Ministerio los precios del día
-anterior en todas las gasolineras de España. Esta API en Flask los sirve en JSON. Algunas
-consultas para probar:</p>
+<h1>Radar de carburantes</h1>
+<p>Los precios de todas las gasolineras de España, día a día. Cada mañana, un ETL en Airflow
+descarga de la API del Ministerio los del día anterior, y esta API en Flask los sirve en
+JSON. Algunas consultas para probar:</p>
 <ul>
 <li><a href="/api/v1/estado">El último día cargado</a></li>
 <li><a href="/api/v1/productos">Los carburantes y sus identificadores</a></li>
@@ -80,7 +80,7 @@ consultas para probar:</p>
     Las gasolineras a menos de 5 km del centro de Málaga, con el precio del gasóleo A</a></li>
 </ul>
 <p>El código y la explicación están en
-<a href="https://github.com/AngelorumCSE/precios-carburantes-pipeline">GitHub</a>.</p>
+<a href="https://github.com/AngelorumCSE/radar-carburantes">GitHub</a>.</p>
 </body>
 </html>
 """
@@ -184,12 +184,13 @@ def parametro_numero(nombre: str, por_defecto: float | None = None) -> float:
         abort(400, f"«{nombre}» tiene que ser un número, con punto decimal (36.72)")
 
 
-def parametro_limite() -> int:
-    """Cuántas gasolineras devolver (?limite=10): entre 1 y 100, y 10 si no se indica."""
-    limite = request.args.get("limite", "10")
-    if not limite.isdigit() or not 1 <= int(limite) <= 100:
-        abort(400, "«limite» tiene que ser un número entre 1 y 100")
-    return int(limite)
+def parametro_entero(nombre: str, por_defecto: int, minimo: int, maximo: int) -> int:
+    """Un número entero de la petición entre dos límites, como ?limite=10. Si no viene, el
+    valor por defecto."""
+    texto = request.args.get(nombre, str(por_defecto))
+    if not texto.isdigit() or not minimo <= int(texto) <= maximo:
+        abort(400, f"«{nombre}» tiene que ser un número entre {minimo} y {maximo}")
+    return int(texto)
 
 
 def parametro_provincia() -> str | None:
@@ -259,21 +260,6 @@ def evolucion():
     }
 
 
-@rutas.get("/gasolineras/baratas")
-def mas_baratas():
-    """Las gasolineras con el carburante más barato, en toda España o en una provincia."""
-    producto = parametro_producto()
-    provincia = parametro_provincia()
-    fecha = parametro_fecha("fecha", por_defecto=ultima_fecha())
-    filas = almacen().mas_baratas(fecha, producto, provincia, parametro_limite())
-    return {
-        "fecha": fecha,
-        "producto": producto,
-        "provincia": provincia,
-        "gasolineras": redondear(filas),
-    }
-
-
 @rutas.get("/precios/variacion")
 def variacion_por_provincia():
     """Cuánto ha cambiado el precio medio de cada provincia desde el día cargado anterior."""
@@ -283,20 +269,34 @@ def variacion_por_provincia():
     return {"fecha": fecha, "producto": producto, "provincias": redondear(filas)}
 
 
+@rutas.get("/gasolineras/baratas")
+def mas_baratas():
+    """Las gasolineras con el carburante más barato, en toda España o en una provincia."""
+    producto = parametro_producto()
+    provincia = parametro_provincia()
+    fecha = parametro_fecha("fecha", por_defecto=ultima_fecha())
+    limite = parametro_entero("limite", por_defecto=10, minimo=1, maximo=100)
+    filas = almacen().mas_baratas(fecha, producto, provincia, limite)
+    return {
+        "fecha": fecha,
+        "producto": producto,
+        "provincia": provincia,
+        "gasolineras": redondear(filas),
+    }
+
+
 # Flask da prioridad a las rutas fijas, así que esta no choca con /gasolineras/<ideess>
 @rutas.get("/gasolineras/baratas-por-provincia")
 def baratas_por_provincia():
     """Las gasolineras con el carburante más barato de cada provincia."""
     producto = parametro_producto()
     fecha = parametro_fecha("fecha", por_defecto=ultima_fecha())
-    por_provincia = request.args.get("por_provincia", "3")
-    if not por_provincia.isdigit() or not 1 <= int(por_provincia) <= 10:
-        abort(400, "«por_provincia» tiene que ser un número entre 1 y 10")
-    filas = almacen().baratas_por_provincia(fecha, producto, int(por_provincia))
+    por_provincia = parametro_entero("por_provincia", por_defecto=3, minimo=1, maximo=10)
+    filas = almacen().baratas_por_provincia(fecha, producto, por_provincia)
     return {
         "fecha": fecha,
         "producto": producto,
-        "por_provincia": int(por_provincia),
+        "por_provincia": por_provincia,
         "gasolineras": redondear(filas),
     }
 
@@ -304,62 +304,27 @@ def baratas_por_provincia():
 @rutas.get("/gasolineras/cerca")
 def cerca():
     """Las gasolineras a menos de «km» de un punto que venden un carburante, de la más
-    cercana a la más lejana y con su precio. Sale de MongoDB y no del almacén: es una
-    búsqueda geográfica, y MongoDB tiene un índice para eso (ver fichas.py)."""
+    cercana a la más lejana y con su precio. Esta ruta no lee del almacén sino de MongoDB,
+    que tiene un índice para las búsquedas geográficas (ver fichas.py)."""
     coleccion = current_app.extensions["fichas"]
     if coleccion is None:
         abort(404, "La búsqueda por cercanía necesita MongoDB, y esta API no lo tiene configurado")
     producto = parametro_producto()
     lat, lon = parametro_numero("lat"), parametro_numero("lon")
-    en_espana = (
-        LATITUD_ESPANA[0] <= lat <= LATITUD_ESPANA[1]
-        and LONGITUD_ESPANA[0] <= lon <= LONGITUD_ESPANA[1]
-    )
-    if not en_espana:
+    lat_en_espana = LATITUD_ESPANA[0] <= lat <= LATITUD_ESPANA[1]
+    lon_en_espana = LONGITUD_ESPANA[0] <= lon <= LONGITUD_ESPANA[1]
+    if not (lat_en_espana and lon_en_espana):
         abort(400, "El punto tiene que estar en España, como lat=36.72&lon=-4.42 (Málaga)")
     km = parametro_numero("km", por_defecto=5)
     if not 1 <= km <= 50:
         abort(400, "«km» tiene que estar entre 1 y 50")
-    consulta = [
-        {
-            "$geoNear": {
-                "near": {"type": "Point", "coordinates": [lon, lat]},  # primero la longitud
-                "distanceField": "distancia_m",  # la distancia en metros, ya calculada
-                "maxDistance": km * 1000,
-                "spherical": True,
-                "query": {f"precios.{producto}": {"$exists": True}},  # las que lo venden
-            }
-        },
-        {"$limit": parametro_limite()},  # $geoNear ya las devuelve de cerca a lejos
-        {
-            # Solo lo que se devuelve, para no traer de MongoDB todos los precios
-            "$project": {
-                "rotulo": 1,
-                "direccion": 1,
-                "municipio": 1,
-                "fecha": 1,
-                "distancia_m": 1,
-                f"precios.{producto}": 1,
-            }
-        },
-    ]
+    limite = parametro_entero("limite", por_defecto=10, minimo=1, maximo=100)
     try:
-        encontradas = list(coleccion.aggregate(consulta))
+        fecha, gasolineras = buscar_cerca(coleccion, lat, lon, km, producto, limite)
     except PyMongoError:
         abort(503, "Ahora mismo no se puede consultar MongoDB. Prueba dentro de un rato")
-    gasolineras = [
-        {
-            "ideess": g["_id"],
-            "rotulo": g.get("rotulo"),
-            "direccion": g.get("direccion"),
-            "municipio": g.get("municipio"),
-            "distancia_km": round(g["distancia_m"] / 1000, 2),
-            "precio": g["precios"][producto],
-        }
-        for g in encontradas
-    ]
     return {
-        "fecha": encontradas[0]["fecha"] if encontradas else None,  # el día de las fichas
+        "fecha": fecha,
         "producto": producto,
         "lat": lat,
         "lon": lon,

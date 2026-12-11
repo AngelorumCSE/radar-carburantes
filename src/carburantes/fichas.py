@@ -21,6 +21,9 @@ una ficha por gasolinera, con los precios de ese día dentro:
 En Postgres o en BigQuery, los precios están en otra tabla y hay que unirlas. Aquí cada ficha
 lleva los suyos, así que una sola lectura lo trae todo. MongoDB solo guarda el último día: el
 histórico sigue en el almacén.
+
+Todo lo que toca MongoDB está en este archivo: el ETL llama a crear_fichas y publicar_fichas,
+y la API, a buscar_cerca.
 """
 
 from datetime import date
@@ -71,7 +74,7 @@ def crear_fichas(estaciones: pd.DataFrame, precios: pd.DataFrame, fecha: date) -
 def abrir_coleccion(uri: str, espera_ms: int = 10_000) -> Collection:
     """La colección de las fichas. MongoClient no se conecta hasta la primera consulta, y si
     MongoDB no responde, la consulta falla a los espera_ms milisegundos."""
-    cliente = MongoClient(uri, serverSelectionTimeoutMS=espera_ms, appname="precios-carburantes")
+    cliente = MongoClient(uri, serverSelectionTimeoutMS=espera_ms, appname="radar-carburantes")
     return cliente[BASE_DE_DATOS][COLECCION]
 
 
@@ -96,3 +99,50 @@ def publicar_fichas(fichas: list[dict], fecha: date | str, uri: str) -> bool:
         return True
     finally:
         coleccion.database.client.close()
+
+
+def buscar_cerca(
+    coleccion: Collection, lat: float, lon: float, km: float, producto: str, limite: int
+) -> tuple[str | None, list[dict]]:
+    """Las gasolineras a menos de km kilómetros del punto que venden ese carburante, de la
+    más cercana a la más lejana, y el día de sus precios (None si no sale ninguna).
+
+    $geoNear usa el índice 2dsphere: no recorre todas las fichas y las entrega ya ordenadas
+    por distancia, con la distancia calculada en metros."""
+    consulta = [
+        {
+            "$geoNear": {
+                "near": {"type": "Point", "coordinates": [lon, lat]},  # primero la longitud
+                "distanceField": "distancia_m",
+                "maxDistance": km * 1000,
+                "spherical": True,  # distancias sobre la esfera terrestre, no sobre un plano
+                "query": {f"precios.{producto}": {"$exists": True}},  # solo las que lo venden
+            }
+        },
+        {"$limit": limite},
+        # Solo los campos que se devuelven, para no traer de MongoDB todos los precios
+        {
+            "$project": {
+                "rotulo": 1,
+                "direccion": 1,
+                "municipio": 1,
+                "fecha": 1,
+                "distancia_m": 1,
+                f"precios.{producto}": 1,
+            }
+        },
+    ]
+    encontradas = list(coleccion.aggregate(consulta))
+    gasolineras = [
+        {
+            "ideess": g["_id"],
+            "rotulo": g.get("rotulo"),
+            "direccion": g.get("direccion"),
+            "municipio": g.get("municipio"),
+            "distancia_km": round(g["distancia_m"] / 1000, 2),
+            "precio": g["precios"][producto],
+        }
+        for g in encontradas
+    ]
+    fecha = encontradas[0]["fecha"] if encontradas else None  # todas son del mismo día
+    return fecha, gasolineras
