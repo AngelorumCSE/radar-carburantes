@@ -1,4 +1,4 @@
-"""Lago de datos en Amazon S3. Cada día se guarda en dos capas:
+"""Lago de datos en S3, el de AWS o uno compatible. Cada día se guarda en dos capas:
 
   bruto/precios/fecha=2026-12-10/estaciones.json.gz          la respuesta de la API, tal cual
   procesado/estaciones/fecha=2026-12-10/estaciones.parquet   las tablas ya limpias

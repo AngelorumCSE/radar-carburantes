@@ -11,6 +11,9 @@ anterior en todas las gasolineras de España y los deja listos para consultar.
 
 Para volver a procesar un día, lanza el DAG a mano con el parámetro `fecha` (AAAA-MM-DD).
 
+En la versión publicada no hay un Airflow encendido todo el día: GitHub Actions ejecuta este
+mismo DAG cada mañana con `airflow dags test` (ver .github/workflows/etl-diario.yml).
+
 El DAG solo organiza las tareas. La lógica está en el paquete `carburantes`, dentro de src/.
 """
 

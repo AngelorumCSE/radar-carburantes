@@ -19,34 +19,34 @@ La API está publicada en https://precios-carburantes.vercel.app y se actualiza 
 mañana, sin coste (ver [En la nube, gratis](#en-la-nube-gratis)).
 
 > *English summary.* A daily batch pipeline for Spanish fuel prices. Every morning an Apache
-> Airflow 3 DAG pulls the official snapshot of all petrol stations from the Ministry's REST
-> API and keeps the raw JSON in Amazon S3. The data is turned into clean Parquet tables with
-> pandas, and they must pass data-quality checks (write-audit-publish) before the day goes
-> into Google BigQuery. Tables are partitioned by date and each load replaces a single
-> partition, so re-runs and backfills never duplicate anything. A small Flask API serves the
-> results. Locally it all runs with Docker Compose, with Postgres and an S3 emulator standing
-> in for the cloud, and GitHub Actions checks every push with a full end-to-end run in Docker.
-> The live version costs nothing: GitHub Actions runs the DAG every morning, Backblaze B2
-> serves as S3, BigQuery runs in its free sandbox and Vercel hosts the API in Frankfurt. The
-> Ministry only accepts connections from the EU, so the API also relays the daily download
-> for the US-based GitHub runners, accepting only Google-signed tokens from the ETL.
+> Airflow 3 DAG pulls the official snapshot of all petrol stations from the Ministry's REST API
+> and keeps the raw JSON in an S3 data lake. The data is turned into clean Parquet tables with
+> pandas, and they must pass data-quality checks (write-audit-publish) before the day goes into
+> Google BigQuery. Tables are partitioned by date and each load replaces a single partition, so
+> re-runs and backfills never duplicate anything. A small Flask API serves the results. Locally
+> it all runs with Docker Compose, with Postgres and an S3 emulator standing in for the cloud,
+> and GitHub Actions checks every push with a full end-to-end run in Docker. The live version
+> costs nothing: GitHub Actions runs the DAG every morning, Backblaze B2 serves as S3, BigQuery
+> runs in its free sandbox and Vercel hosts the API in Frankfurt. The Ministry only accepts
+> connections from the EU, so the API also relays the daily download for the US-based GitHub
+> runners, accepting only Google-signed tokens from the ETL.
 
 ## Cómo funciona
 
 ```mermaid
 flowchart LR
   M["API REST del Ministerio"] --> X
-  subgraph dag ["DAG de Airflow (cada día a las 7:00)"]
+  subgraph dag ["DAG de Airflow (cada mañana)"]
     direction LR
     X[extraer] --> T[transformar] --> V[validar] --> C[cargar]
   end
-  X -.->|JSON bruto| S3[("Amazon S3")]
+  X -.->|JSON bruto| S3[("Lago de datos en S3")]
   T -.->|Parquet| S3
   C --> BQ[("BigQuery")]
   BQ --> F["API REST en Flask"]
 ```
 
-Cada día a las 7:00, un DAG de Airflow procesa el día anterior en cuatro tareas:
+Cada mañana, un DAG de Airflow procesa el día anterior en cuatro tareas:
 
 1. `extraer` descarga el día de la API del Ministerio y guarda la respuesta tal cual,
    comprimida, en S3 (`bruto/`).
@@ -56,6 +56,10 @@ Cada día a las 7:00, un DAG de Airflow procesa el día anterior en cuatro tarea
    no se publica.
 4. `cargar` sustituye ese día en BigQuery (o en Postgres, en local), que es de donde lee la
    API.
+
+Entre una tarea y la siguiente solo viaja por XCom un resumen pequeño: el día que se procesa,
+la fecha que trae la respuesta del Ministerio y cuántos precios se descartaron. Los datos van
+siempre por S3.
 
 ### Decisiones de diseño
 
@@ -84,7 +88,7 @@ que existen.
 El DAG se limita a organizar las tareas. La lógica está en el paquete `carburantes` (carpeta
 `src/`), que no depende de Airflow: se prueba sin él y la API reutiliza su código. Y el
 código es el mismo en local que en la nube; unas pocas variables de entorno deciden si se
-usa S3 de AWS o un simulador, y BigQuery o Postgres (ver `.env.example`).
+usa S3 de AWS, otro compatible o un simulador, y BigQuery o Postgres (ver `.env.example`).
 
 ### Rarezas de la API del Ministerio
 
@@ -110,10 +114,34 @@ Unidos (ver [En la nube, gratis](#en-la-nube-gratis)).
 
 ## Modelo de datos
 
-| Tabla | Una fila por | Columnas |
-|---|---|---|
-| `estaciones` | gasolinera y día | `fecha`, `ideess` (identificador del Ministerio), `rotulo`, `direccion`, `codigo_postal`, `localidad`, `municipio`, `provincia`, `id_provincia`, `latitud`, `longitud`, `horario` |
-| `precios` | gasolinera, carburante y día | `fecha`, `ideess`, `producto`, `id_provincia`, `precio` |
+En `estaciones` hay una fila por gasolinera y día, y en `precios`, una por gasolinera,
+carburante y día. Las dos se unen por la fecha y el identificador de la gasolinera.
+
+```mermaid
+erDiagram
+  estaciones ||--o{ precios : "fecha + ideess"
+  estaciones {
+    DATE fecha PK "día de los datos"
+    STRING ideess PK "identificador del Ministerio"
+    STRING rotulo
+    STRING direccion
+    STRING codigo_postal
+    STRING localidad
+    STRING municipio
+    STRING provincia
+    STRING id_provincia "código del INE, 29 es Málaga"
+    FLOAT latitud
+    FLOAT longitud
+    STRING horario
+  }
+  precios {
+    DATE fecha PK
+    STRING ideess PK
+    STRING producto PK "gasoleo_a, gasolina_95_e5..."
+    STRING id_provincia "copia de estaciones, para filtrar sin JOIN"
+    FLOAT precio "en euros por litro o por kilo"
+  }
+```
 
 Los precios están en €/l, salvo el gas natural, el biogás y el hidrógeno, que van en €/kg (el
 catálogo está en `src/carburantes/productos.py`). Por ejemplo, en BigQuery:
@@ -195,16 +223,41 @@ flowchart LR
 | Almacén | Sandbox de BigQuery | 10 GB y 1 TB de consultas al mes |
 | API | Vercel | Plan Hobby |
 
+Así va una mañana cualquiera:
+
+```mermaid
+sequenceDiagram
+  autonumber
+  participant GH as GitHub Actions
+  participant G as Google Cloud
+  participant V as API en Vercel
+  participant M as Ministerio
+  participant B2 as Backblaze B2
+  participant BQ as BigQuery
+  GH->>G: token OIDC de esta ejecución
+  G-->>GH: credenciales temporales y token de identidad
+  GH->>V: extraer pide /ministerio/... con el token
+  V->>G: comprueba la firma del token
+  V->>M: la misma petición, desde Fráncfort
+  M-->>V: el día entero (unos 12 MB de JSON)
+  V-->>GH: el JSON comprimido (menos de 1 MB)
+  GH->>B2: extraer guarda bruto/ y transformar, procesado/
+  GH->>B2: validar relee las tablas y comprueba la calidad
+  GH->>BQ: cargar sustituye la partición del día
+  GH->>GH: commit de estado/ultima_carga.json en el repositorio
+```
+
 GitHub Actions hace de reloj. Cada mañana, a las 7:17 en invierno y a las 8:17 en verano, el
 workflow `etl-diario.yml` instala Airflow y ejecuta el DAG con `airflow dags test`, que corre
 las cuatro tareas en la propia máquina de GitHub y termina con error si alguna falla. Así no
-hace falta un Airflow encendido todo el día: la máquina de GitHub dura unos minutos y se apaga
-al acabar. Antes de eso apunta el último día cargado en `estado/ultima_carga.json`, que es lo que enseña la insignia
-de arriba. Ese commit diario sirve también para otra cosa: GitHub desactiva los workflows
-programados de los repositorios públicos que pasan 60 días sin actividad.
+hace falta un Airflow encendido todo el día: la máquina dura unos dos minutos y se apaga al
+acabar. Antes de apagarse, `python -m carburantes.estado` apunta el último día cargado en
+`estado/ultima_carga.json`, que es lo que enseña la insignia de arriba. Ese commit diario
+sirve también para otra cosa: GitHub desactiva los workflows programados de los repositorios
+públicos que pasan 60 días sin actividad.
 
-Para entrar en Google Cloud, el ETL no guarda ninguna clave. En cada ejecución GitHub firma un
-token que Google cambia por credenciales temporales de la cuenta de servicio
+Para entrar en Google Cloud, el ETL no guarda ninguna clave (pasos 1 y 2). En cada ejecución
+GitHub firma un token que Google cambia por credenciales temporales de la cuenta de servicio
 `etl-carburantes` (Workload Identity Federation), y solo pueden hacerlo los workflows de este
 repositorio. Las claves del lago sí son secretos del repositorio, con permiso únicamente sobre
 su bucket.
@@ -215,15 +268,15 @@ días. Y como el proyecto no usa DML, que el sandbox no permite, todo lo demás 
 que en un proyecto de pago.
 
 La API corre en Vercel como una función serverless en Fráncfort (`wsgi.py` y `vercel.json`).
-Ahí está la única clave del proyecto, la de la cuenta `api-carburantes`, que solo puede leer y
+Allí sí hay una clave de Google, la de la cuenta `api-carburantes`, que solo puede leer y
 lanzar consultas, guardada como secreto en Vercel.
 
-Queda el problema del Ministerio, que no responde fuera de la UE. Para eso la API tiene una
-ruta más, `/ministerio/...`, que repite la petición desde Fráncfort y devuelve la respuesta
-comprimida con gzip, porque Vercel no deja devolver más de 4,5 MB y el listado de un día ocupa
-unos 12. Para no ser un proxy abierto, solo atiende al ETL. Cada petición lleva un token de
-identidad firmado por Google para la cuenta `etl-carburantes`, que GitHub consigue con la
-misma federación, y el relevo comprueba la firma antes de hacer nada
+Queda el problema del Ministerio, que no responde fuera de la UE (pasos 3 a 7). Para eso la
+API tiene una ruta más, `/ministerio/...`, que repite la petición desde Fráncfort y devuelve
+la respuesta comprimida con gzip, porque Vercel no deja devolver más de 4,5 MB y el listado
+de un día ocupa unos 12. Para no ser un proxy abierto, solo atiende al ETL. Cada petición
+lleva un token de identidad firmado por Google para la cuenta `etl-carburantes`, que GitHub
+consigue con la misma federación, y el relevo comprueba la firma antes de hacer nada
 (`src/carburantes/relevo.py`).
 
 B2 tiene su propia manía. Al subir un archivo, boto3 pregunta antes si puede enviarlo
@@ -242,6 +295,28 @@ docker compose up -d --build     # o: make arrancar
 - API: http://localhost:8000/api/v1/estado
 - Almacén (Postgres): `localhost:5433`, con base de datos, usuario y contraseña
   `carburantes`.
+
+Por dentro se levantan estos contenedores, y uno más, `airflow-init`, que prepara la base de
+datos de Airflow y termina:
+
+```mermaid
+flowchart LR
+  MIN["API del Ministerio"] --> SCH
+  subgraph compose ["docker compose"]
+    AS["airflow-apiserver<br/>web en :8080"]
+    DP["airflow-dag-processor<br/>lee dags/"]
+    SCH["airflow-scheduler<br/>ejecuta las tareas"]
+    S3[("s3: simulador moto<br/>en :5001")]
+    PG[("postgres en :5433<br/>bases airflow y carburantes")]
+    API["api: Flask con gunicorn<br/>en :8000"]
+  end
+  SCH --> S3
+  SCH --> PG
+  AS --> PG
+  DP --> PG
+  SCH -. "estado de las tareas" .-> AS
+  PG --> API
+```
 
 Al arrancar, el DAG ya está activo y carga el día de ayer (necesita Internet). Con datos
 reales cada día tarda menos de un minuto: el 10 de diciembre de 2026 dejó 11.559
@@ -297,6 +372,13 @@ En cada `push`, GitHub Actions pasa `ruff` y las pruebas con Airflow 3.4, y exig
 cubran al menos el 90 % del código. Después levanta todo con Docker y una API del Ministerio
 simulada, espera a que el DAG cargue un día y comprueba que la API lo devuelve.
 
+```mermaid
+flowchart LR
+  P["push o pull request"] --> E["estilo: ruff"]
+  P --> T["pruebas: pytest<br/>cobertura mínima del 90 %"]
+  T --> D["Docker de principio a fin<br/>con la API del Ministerio simulada"]
+```
+
 ## Cómo leer el código
 
 Cada archivo empieza con un comentario que explica para qué sirve. Para seguir un día de
@@ -308,7 +390,9 @@ principio a fin, este es un buen orden:
 4. `lago.py` (S3) y la carpeta `almacen/`, con BigQuery, Postgres y las consultas comunes
    (en `base.py`).
 5. `api.py`, la API en Flask.
-6. `relevo.py`, el relevo hacia el Ministerio, y `wsgi.py`, la entrada de la API en Vercel.
+6. Lo que solo usa la versión publicada: `relevo.py`, el relevo hacia el Ministerio;
+   `wsgi.py`, la entrada de la API en Vercel, y `estado.py`, que escribe la insignia del
+   último día cargado.
 
 ## Estructura
 
@@ -325,6 +409,7 @@ src/carburantes/
   almacen/                       BigQuery, Postgres y las consultas de la API
   api.py                         la API en Flask
   relevo.py                      relevo hacia el Ministerio, solo para el ETL
+  estado.py                      la insignia del último día cargado
 tests/                           pruebas (pytest) y una respuesta de ejemplo de la API
 docker/                          Dockerfiles, inicio de Postgres y la prueba de la CI
 infra/aws/politica-iam-s3.json   permisos mínimos de IAM para el bucket
@@ -339,6 +424,7 @@ wsgi.py, vercel.json             la API publicada en Vercel
 - Crear el bucket, el dataset y los permisos con Terraform.
 - Cambiar GitHub Actions por Cloud Composer o Amazon MWAA, si hiciera falta un Airflow
   siempre encendido.
-- Quitar la última clave: Vercel también puede entrar en Google Cloud con tokens OIDC.
+- Quitar la clave de Google que usa la API, porque Vercel también puede entrar en Google
+  Cloud con tokens OIDC.
 - Un cuadro de mando en Looker Studio sobre las tablas de BigQuery.
 - Avisar por correo o por Slack cuando un día no pase la calidad.

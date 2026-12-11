@@ -1,7 +1,8 @@
 """Configuración del proyecto, leída de variables de entorno.
 
 El código es el mismo en todas partes y lo único que cambia son estas variables. En local,
-con Docker, se usan Postgres y un simulador de S3; en la nube, S3 de AWS y BigQuery. Las
+con Docker, se usan Postgres y un simulador de S3. En la nube, BigQuery y un S3 de verdad: el
+de AWS o uno compatible, como Backblaze B2, que es el que usa la versión publicada. Las
 pruebas tiran de SQLite y de un S3 simulado. Cada variable está explicada en .env.example.
 """
 
@@ -33,7 +34,7 @@ class Ajustes:
 
     # Lago de datos en S3
     s3_bucket: str = "precios-carburantes"
-    s3_endpoint_url: str | None = None  # con None se usa S3 de AWS; con una URL, un simulador
+    s3_endpoint_url: str | None = None  # None: S3 de AWS; con una URL, otro (simulador, B2)
     s3_crear_bucket: bool = False  # crear el bucket si no existe (solo en local)
     aws_region: str = "eu-south-2"  # la región de AWS en España
 

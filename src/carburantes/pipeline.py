@@ -3,8 +3,9 @@
     extraer -> transformar -> validar -> cargar
 
 Cada paso lee de S3 lo que dejó el anterior y devuelve un resumen pequeño, un diccionario con
-la fecha y un par de recuentos, que Airflow pasa a la tarea siguiente por XCom. Los datos en
-sí no van por XCom, que está pensado para valores pequeños.
+el día que se procesa y, desde transformar, la fecha que trae la respuesta y cuántos precios
+se descartaron. Airflow se lo pasa a la tarea siguiente por XCom. Los datos en sí no van por
+XCom, que está pensado para valores pequeños.
 """
 
 import logging

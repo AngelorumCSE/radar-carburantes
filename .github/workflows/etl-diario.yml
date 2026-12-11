@@ -72,36 +72,18 @@ jobs:
           CARBURANTES_API_URL: ${{ vars.CARBURANTES_API_URL }}
           CARBURANTES_API_TOKEN: ${{ steps.google.outputs.id_token }}
         run: |
+          # Airflow necesita su base de datos de metadatos; aquí basta un SQLite de usar y tirar
           airflow db migrate
+          # «dags test» ejecuta las cuatro tareas en esta máquina, sin scheduler, y termina con
+          # error si alguna falla. Con «fecha» procesa ese día; sin ella, el de ayer
           if [ -n "$FECHA" ]; then
             airflow dags test precios_carburantes --conf "$(jq -cn --arg fecha "$FECHA" '{fecha: $fecha}')"
           else
             airflow dags test precios_carburantes
           fi
+      # Escribe estado/ultima_carga.json, que alimenta la insignia del README
       - name: Apuntar el último día cargado
-        run: |
-          python - <<'EOF'
-          import json
-          from pathlib import Path
-
-          from carburantes.almacen import crear_almacen
-          from carburantes.config import Ajustes
-
-          almacen = crear_almacen(Ajustes.desde_entorno())
-          fecha = almacen.ultima_fecha()
-          sql = "SELECT COUNT(*) AS n FROM {estaciones} WHERE fecha = :fecha"
-          gasolineras = almacen.consultar(sql, fecha=fecha)[0]["n"]
-          # En el formato de las insignias de shields.io, que el README enseña arriba
-          insignia = {
-              "schemaVersion": 1,
-              "label": "último día cargado",
-              "message": f"{fecha} · {gasolineras:,} gasolineras".replace(",", "."),
-              "color": "brightgreen",
-          }
-          Path("estado").mkdir(exist_ok=True)
-          texto = json.dumps(insignia, ensure_ascii=False, indent=2) + "\n"
-          Path("estado/ultima_carga.json").write_text(texto, encoding="utf-8")
-          EOF
+        run: python -m carburantes.estado
       # Este commit diario también mantiene vivo el workflow: GitHub desactiva los workflows
       # programados de un repositorio público que pasa 60 días sin actividad
       - name: Guardarlo en el repositorio
