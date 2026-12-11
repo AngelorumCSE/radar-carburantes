@@ -1,0 +1,22 @@
+# Cambios para la prueba de principio a fin de la CI: el DAG descarga de una API del
+# Ministerio simulada (docker/ci/api_simulada.py) en lugar de la de verdad.
+#
+#   docker compose -f docker-compose.yml -f docker/ci/docker-compose.ci.yml up -d --build
+
+x-etl-ci: &etl-ci
+  CARBURANTES_API_URL: http://api-ministerio:8000/PreciosCarburantes
+  CALIDAD_MIN_ESTACIONES: "1" # el ejemplo solo tiene 8 gasolineras
+
+services:
+  api-ministerio:
+    image: python:3.12-slim
+    command: ["python", "/app/api_simulada.py"]
+    volumes:
+      - ./docker/ci/api_simulada.py:/app/api_simulada.py:ro
+      - ./tests/datos:/datos:ro
+
+  airflow-scheduler:
+    environment: *etl-ci
+    depends_on:
+      api-ministerio:
+        condition: service_started
