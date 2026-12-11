@@ -1,9 +1,8 @@
 """Comprobaciones de calidad antes de publicar un día.
 
-Siguen el patrón «escribir, auditar, publicar»: la tarea transformar deja las tablas en S3,
-aquí se revisan y, solo si todo está bien, la tarea cargar las publica en el almacén que
-consulta la API. Si algo falla, Airflow marca la tarea como fallida y la API nunca enseña
-datos a medias o erróneos.
+Es el patrón de escribir, auditar y publicar (write-audit-publish). La tarea transformar deja
+las tablas en S3, aquí se revisan, y la tarea cargar solo las publica si no hay problemas.
+Si los hay, Airflow marca la tarea como fallida y la API sigue enseñando los datos de antes.
 """
 
 from datetime import date
@@ -11,7 +10,7 @@ from datetime import date
 import pandas as pd
 
 # Si se descarta más del 1 % de los precios, seguramente ha cambiado el formato de la API.
-# Con menos de 10 descartes no se para: serán errores sueltos de alguna gasolinera.
+# Con menos de 10 descartes no se para, porque serán errores sueltos de alguna gasolinera.
 MAX_PROPORCION_DESCARTADOS = 0.01
 MIN_DESCARTADOS_PARA_PARAR = 10
 

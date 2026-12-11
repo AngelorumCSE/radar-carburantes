@@ -1,17 +1,17 @@
 """
-### Precios de carburantes: ETL diario
+### Precios de carburantes, ETL diario
 
-Cada día a las 7:00 (hora de Madrid) descarga de la API del Ministerio los precios del día
-anterior en todas las gasolineras de España y los deja listos para consultar:
+Cada día a las 7:00, hora de Madrid, descarga de la API del Ministerio los precios del día
+anterior en todas las gasolineras de España y los deja listos para consultar.
 
-1. **extraer**: descarga el JSON del día y lo guarda tal cual en S3 (capa bruta).
-2. **transformar**: lo convierte en las tablas `estaciones` y `precios` y las guarda en S3.
-3. **validar**: comprueba la calidad; si algo falla, el día no se carga.
-4. **cargar**: sustituye ese día en el almacén (BigQuery o Postgres).
+1. `extraer` descarga el JSON del día y lo guarda tal cual en S3 (capa bruta).
+2. `transformar` lo convierte en las tablas `estaciones` y `precios` y las guarda en S3.
+3. `validar` comprueba la calidad. Si algo falla, ese día no se carga.
+4. `cargar` sustituye ese día en el almacén (BigQuery o Postgres).
 
-**Reprocesar un día:** lanza el DAG a mano con el parámetro `fecha` (AAAA-MM-DD).
+Para volver a procesar un día, lanza el DAG a mano con el parámetro `fecha` (AAAA-MM-DD).
 
-El DAG solo organiza las tareas: la lógica está en el paquete `carburantes` (carpeta src/).
+El DAG solo organiza las tareas. La lógica está en el paquete `carburantes`, dentro de src/.
 """
 
 from datetime import UTC, datetime, timedelta
@@ -25,16 +25,16 @@ from carburantes.config import Ajustes
 
 @dag(
     dag_id="precios_carburantes",
-    # Cada día a las 7:00 en Madrid. Con este calendario, cada ejecución tiene un intervalo:
-    # la del día 11 cubre del 10 al 11 y procesa el día 10 (ver pipeline.dia_a_procesar).
+    # Cada día a las 7:00 en Madrid. Con este calendario cada ejecución tiene un intervalo, y
+    # la del día 11, que cubre del 10 al 11, procesa el día 10 (ver pipeline.dia_a_procesar).
     schedule=CronDataIntervalTimetable("0 7 * * *", timezone="Europe/Madrid"),
     start_date=pendulum.datetime(2026, 12, 1, tz="Europe/Madrid"),
-    catchup=False,  # no rellena solo los días pasados: eso se hace a propósito, con un backfill
+    catchup=False,  # los días pasados no se rellenan solos; para eso está el backfill
     max_active_runs=1,  # un día detrás de otro, para no saturar la API del Ministerio
     default_args={
         "retries": 3,  # si una tarea falla (por ejemplo, la API no responde), se repite 3 veces
         "retry_delay": timedelta(minutes=2),
-        "retry_exponential_backoff": True,  # esperando cada vez más: 2, 4 y 8 minutos
+        "retry_exponential_backoff": True,  # con esperas cada vez más largas (2, 4 y 8 minutos)
     },
     params={
         "fecha": Param(

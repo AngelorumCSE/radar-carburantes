@@ -1,12 +1,14 @@
-"""Transformación: del JSON del Ministerio a dos tablas limpias.
+"""Convierte el JSON del Ministerio en dos tablas limpias, estaciones y precios.
 
-  - estaciones: una fila por gasolinera y día (rótulo, dirección, provincia, coordenadas...).
-  - precios: una fila por gasolinera, carburante y día. La API trae un campo por carburante
-    y casi todos vienen vacíos; así solo se guardan los precios que existen.
+En estaciones hay una fila por gasolinera y día, con su rótulo, su dirección, sus
+coordenadas, etc. En precios hay una fila por gasolinera, carburante y día. La API trae un
+campo por carburante y casi todos llegan vacíos, así que de esta forma solo se guardan los
+precios que existen.
 
-Limpieza: números con coma decimal ("1,459") a número, textos sin espacios de sobra,
-provincias con mayúscula inicial, coordenadas fuera de España vacías y precios imposibles
-descartados (se cuentan para la comprobación de calidad).
+Por el camino se arregla lo que llega mal. Los números vienen con coma decimal ("1,459") y
+las provincias en mayúsculas ("MÁLAGA"), y casi todos los textos traen espacios de sobra.
+Las coordenadas fuera de España se dejan vacías y los precios imposibles se descartan,
+aunque se cuentan, porque la comprobación de calidad necesita saber cuántos hubo.
 """
 
 import re
@@ -26,7 +28,7 @@ CAMPOS_ESTACION = {
     "Localidad": "localidad",
     "Municipio": "municipio",
     "Provincia": "provincia",
-    "IDProvincia": "id_provincia",  # código de la provincia: 29 es Málaga
+    "IDProvincia": "id_provincia",  # código de provincia (29 es Málaga)
     "Latitud": "latitud",
     "Longitud (WGS84)": "longitud",
     "Horario": "horario",
@@ -78,7 +80,7 @@ def transformar(datos: dict, fecha: date) -> Resultado:
         avisos.append(f"Carburantes que no están en el catálogo: {', '.join(nuevos)}")
 
     # reindex deja solo los campos que usamos (y los crea vacíos si la API dejara de
-    # enviar alguno). Todo llega como texto: se quitan los espacios de sobra.
+    # enviar alguno). Todo llega como texto, así que de paso se quitan los espacios de sobra.
     bruto = bruto.reindex(columns=[*CAMPOS_ESTACION, *POR_CAMPO], fill_value="")
     bruto = bruto.fillna("").astype(str)
     bruto = bruto.apply(lambda columna: columna.str.strip())
@@ -98,13 +100,13 @@ def transformar(datos: dict, fecha: date) -> Resultado:
 
 
 def tabla_estaciones(bruto: pd.DataFrame, fecha: date, avisos: list[str]) -> pd.DataFrame:
-    """Tabla estaciones: los datos de cada gasolinera ese día."""
+    """Los datos de cada gasolinera ese día."""
     estaciones = bruto[list(CAMPOS_ESTACION)].rename(columns=CAMPOS_ESTACION)
     estaciones["provincia"] = estaciones["provincia"].map(nombre_propio)
     estaciones["latitud"] = a_numero(estaciones["latitud"])
     estaciones["longitud"] = a_numero(estaciones["longitud"])
 
-    # Coordenadas fuera de España, como (0, 0): son errores, así que se dejan vacías
+    # Unas coordenadas fuera de España, como (0, 0), son un error y se dejan vacías
     latitud_ok = estaciones["latitud"].between(*LATITUD_ESPANA)
     longitud_ok = estaciones["longitud"].between(*LONGITUD_ESPANA)
     fuera = ~(latitud_ok & longitud_ok)
@@ -118,7 +120,7 @@ def tabla_estaciones(bruto: pd.DataFrame, fecha: date, avisos: list[str]) -> pd.
 
 
 def tabla_precios(bruto: pd.DataFrame, fecha: date) -> tuple[pd.DataFrame, int]:
-    """Tabla precios y número de precios descartados.
+    """Devuelve la tabla precios y cuántos precios se han descartado.
 
     Pasa de «ancho» (una columna por carburante) a «largo» (una fila por gasolinera y
     carburante) y se queda solo con los precios que existen y son posibles.

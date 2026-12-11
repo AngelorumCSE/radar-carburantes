@@ -1,8 +1,8 @@
 """Almacén en Postgres (en local con Docker). Las pruebas usan SQLite con este mismo código.
 
-Usa SQLAlchemy, que funciona igual con las dos bases de datos. Cada día se carga en una
-transacción: se borran sus filas y se insertan las nuevas. Si algo falla a mitad, la base de
-datos lo deshace todo y el día se queda como estaba.
+Usa SQLAlchemy, que funciona igual con las dos bases de datos. Cada día se carga en una sola
+transacción que borra sus filas e inserta las nuevas, y si algo falla a mitad, la base de
+datos lo deshace y el día se queda como estaba.
 """
 
 from datetime import date
@@ -64,14 +64,14 @@ def filas(tabla: pd.DataFrame) -> list[dict]:
 
 class AlmacenPostgres(Almacen):
     def __init__(self, url: str):
-        self.engine = create_engine(url)  # conexión a la base de datos
+        self.engine = create_engine(url)
         self.nombre = self.engine.dialect.name  # "postgresql" (o "sqlite" en las pruebas)
 
     def preparar(self) -> None:
         metadata.create_all(self.engine)
 
     def cargar_dia(self, fecha: date, estaciones: pd.DataFrame, precios: pd.DataFrame) -> None:
-        with self.engine.begin() as conexion:  # una transacción: o se carga todo o nada
+        with self.engine.begin() as conexion:  # una sola transacción, o se carga todo o nada
             conexion.execute(delete(PRECIOS).where(PRECIOS.c.fecha == fecha))
             conexion.execute(delete(ESTACIONES).where(ESTACIONES.c.fecha == fecha))
             if len(estaciones):
@@ -80,7 +80,7 @@ class AlmacenPostgres(Almacen):
                 conexion.execute(insert(PRECIOS), filas(precios[PRECIOS.columns.keys()]))
 
     def ultima_fecha(self) -> date | None:
-        # Antes de la primera carga las tablas no existen: todavía no hay ningún día
+        # Antes de la primera carga las tablas ni siquiera existen
         if not inspect(self.engine).has_table("estaciones"):
             return None
         return super().ultima_fecha()
@@ -92,7 +92,7 @@ class AlmacenPostgres(Almacen):
         consulta = consulta.bindparams(*fechas)
         with self.engine.connect() as conexion:
             resultado = [dict(fila._mapping) for fila in conexion.execute(consulta, parametros)]
-        # SQLite devuelve las fechas como texto: se convierten a fecha como en Postgres
+        # SQLite devuelve las fechas como texto; aquí se pasan a fecha, como las da Postgres
         for fila in resultado:
             if isinstance(fila.get("fecha"), str):
                 fila["fecha"] = date.fromisoformat(fila["fecha"])

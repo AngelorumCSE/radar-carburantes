@@ -1,8 +1,8 @@
 """Catálogo de los carburantes que publica la API del Ministerio.
 
-La API trae un campo por carburante ("Precio Gasoleo A", "Precio Gasolina 95 E5"...). Aquí
-se le da a cada uno un identificador corto, un nombre y su unidad: el gas natural, el biogás
-y el hidrógeno se venden por kilo; los demás, por litro.
+La API trae un campo por carburante ("Precio Gasoleo A", "Precio Gasolina 95 E5"...) y aquí
+cada uno recibe un identificador corto y su unidad. El gas natural, el biogás y el hidrógeno
+se venden por kilo; todo lo demás, por litro.
 """
 
 from dataclasses import dataclass
@@ -10,16 +10,16 @@ from dataclasses import dataclass
 LITRO = "€/l"
 KILO = "€/kg"
 
-# Por debajo de este precio, el dato es un error al teclearlo (por ejemplo, 0,001 €)
+# Por debajo de este precio es que alguien se equivocó al teclearlo (por ejemplo, 0,001 €)
 PRECIO_MINIMO = 0.2
 
 
 @dataclass(frozen=True)
 class Producto:
     id: str  # identificador corto que usan las tablas y la API
-    nombre: str  # nombre para mostrar
+    nombre: str
     campo_api: str  # campo de la API que trae su precio
-    unidad: str | None  # None: la API no la indica y no la sabemos con seguridad
+    unidad: str | None  # None si la API no la indica y no la sabemos seguro
 
 
 PRODUCTOS = [
@@ -54,6 +54,6 @@ POR_CAMPO = {producto.campo_api: producto for producto in PRODUCTOS}
 
 
 def precio_maximo(producto: Producto) -> float:
-    """Por encima de este precio, el dato es un error al teclearlo (por ejemplo, 14,59 €/l)."""
-    # Por litro nada pasa de 5 €; por kilo (el hidrógeno ronda los 15 €), de 40 €
+    """Por encima de este precio también es un error de tecleo (por ejemplo, 14,59 €/l)."""
+    # Por litro nada pasa de 5 €. Por kilo el tope es 40 €, porque el hidrógeno llega a 25 €
     return 5.0 if producto.unidad == LITRO else 40.0

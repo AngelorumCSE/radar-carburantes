@@ -1,5 +1,5 @@
-# Integración continua: en cada push, GitHub comprueba el estilo, pasa las pruebas y
-# levanta todo con Docker para ver que el DAG carga un día de principio a fin.
+# En cada push, GitHub revisa el estilo y pasa las pruebas. Si todo va bien, levanta el
+# proyecto con Docker y comprueba que el DAG carga un día entero.
 name: CI
 
 on:

@@ -1,10 +1,10 @@
-"""Los cuatro pasos del ETL. El DAG de Airflow ejecuta cada uno en una tarea:
+"""Los cuatro pasos del ETL. El DAG de Airflow ejecuta cada uno en su propia tarea:
 
     extraer -> transformar -> validar -> cargar
 
-Cada paso lee de S3 lo que dejó el anterior y devuelve un pequeño resumen (un diccionario)
-que Airflow le pasa a la tarea siguiente (XCom). Los datos no viajan por XCom, que es para
-valores pequeños: solo la fecha y unos recuentos.
+Cada paso lee de S3 lo que dejó el anterior y devuelve un resumen pequeño, un diccionario con
+la fecha y un par de recuentos, que Airflow pasa a la tarea siguiente por XCom. Los datos en
+sí no van por XCom, que está pensado para valores pequeños.
 """
 
 import logging
@@ -27,10 +27,10 @@ def dia_a_procesar(
 ) -> date:
     """Qué día procesa una ejecución del DAG.
 
-    - Si se lanza a mano con el parámetro «fecha», ese día.
-    - Si no, el día en que empieza su intervalo: la ejecución de las 7:00 del día 11 cubre
-      del 10 a las 7:00 al 11 a las 7:00, así que procesa el 10 (que ya ha terminado).
-    - Si no tiene intervalo (se lanzó a mano sin fecha), el día de ayer.
+    Si se lanzó a mano con el parámetro «fecha», ese día. Si no, el día en que empieza su
+    intervalo: la ejecución de las 7:00 del día 11 cubre desde las 7:00 del 10, así que
+    procesa el 10, que ya ha terminado. Y si no tiene intervalo porque se lanzó a mano sin
+    fecha, el de ayer.
     """
     if fecha_parametro:
         return date.fromisoformat(fecha_parametro)

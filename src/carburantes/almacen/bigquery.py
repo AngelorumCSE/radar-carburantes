@@ -1,16 +1,18 @@
 """Almacén en Google BigQuery, el almacén de datos de Google Cloud.
 
-  - Las tablas están particionadas por fecha (una partición por día) y agrupadas
-    (clustering) por provincia y carburante. Así, una consulta de un día o de una provincia
-    solo lee esa parte de la tabla, y en BigQuery se paga por los datos que se leen.
-  - Cada día se carga con un «trabajo de carga» que sustituye solo su partición: el destino
-    es «precios$20261210» y el modo, WRITE_TRUNCATE. Repetirlo no duplica datos y no hace
-    falta DML (DELETE, MERGE...), que el sandbox gratuito de BigQuery no permite.
-  - Se carga primero precios y después estaciones. La API toma como último día el último de
-    estaciones, así que nunca ve un día a medio cargar.
+Las tablas están particionadas por fecha, una partición por día, y agrupadas (clustering) por
+provincia y carburante. BigQuery cobra por los datos que lee cada consulta, y así la consulta
+de un día o de una provincia solo lee ese trozo de la tabla.
 
-Credenciales: las de Google por defecto, por ejemplo GOOGLE_APPLICATION_CREDENTIALS con la
-clave de una cuenta de servicio.
+Cada día se carga con un trabajo de carga que sustituye solo su partición: el destino es
+«precios$20261210», con WRITE_TRUNCATE, así que repetirlo no duplica nada. Tampoco hace falta
+DML (DELETE, MERGE...), que el sandbox gratuito de BigQuery no permite.
+
+Primero se carga precios y después estaciones. Como la API toma como último día el último de
+estaciones, nunca ve un día a medio cargar.
+
+Usa las credenciales de Google por defecto, por ejemplo GOOGLE_APPLICATION_CREDENTIALS con
+la clave de una cuenta de servicio.
 """
 
 import re

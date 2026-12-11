@@ -1,11 +1,8 @@
 """Configuración del proyecto, leída de variables de entorno.
 
-Cambiando solo estas variables, el mismo código funciona:
-  - en local, con Docker: Postgres como almacén y un simulador de S3;
-  - en la nube: S3 de AWS y BigQuery;
-  - en las pruebas: SQLite y S3 simulado.
-
-Todas las variables están explicadas en .env.example.
+El código es el mismo en todas partes y lo único que cambia son estas variables. En local,
+con Docker, se usan Postgres y un simulador de S3; en la nube, S3 de AWS y BigQuery. Las
+pruebas tiran de SQLite y de un S3 simulado. Cada variable está explicada en .env.example.
 """
 
 import os
@@ -31,14 +28,14 @@ class Ajustes:
 
     # Lago de datos en S3
     s3_bucket: str = "precios-carburantes"
-    s3_endpoint_url: str | None = None  # None: S3 de AWS; una URL: un simulador local
+    s3_endpoint_url: str | None = None  # con None se usa S3 de AWS; con una URL, un simulador
     s3_crear_bucket: bool = False  # crear el bucket si no existe (solo en local)
     aws_region: str = "eu-south-2"  # la región de AWS en España
 
     # Almacén de datos: "postgres" o "bigquery"
     almacen: str = "postgres"
     database_url: str = "postgresql+psycopg://carburantes:carburantes@localhost:5432/carburantes"
-    bigquery_proyecto: str | None = None  # None: el proyecto de las credenciales de Google
+    bigquery_proyecto: str | None = None  # si es None, el de las credenciales de Google
     bigquery_dataset: str = "carburantes"
 
     # Si llegan menos gasolineras, la descarga se da por incompleta (hoy hay unas 11.500)

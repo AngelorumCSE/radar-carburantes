@@ -1,16 +1,15 @@
-"""Extracción: descarga los precios de un día de la API REST del Ministerio.
+"""Descarga los precios de un día de la API REST del Ministerio.
 
-Se usa el servicio histórico (EstacionesTerrestresHist), que devuelve los precios de todas
-las gasolineras de España en un día pasado: unos 12 MB de JSON. Como siempre se pide un día
-concreto, repetir una descarga da los mismos datos y se pueden cargar días antiguos.
+Se usa el servicio histórico (EstacionesTerrestresHist), que devuelve todas las gasolineras
+de España en un día ya pasado, unos 12 MB de JSON. Como siempre se pide una fecha concreta,
+repetir la descarga da los mismos datos y se pueden cargar también días antiguos.
 
-Dos detalles de esta API:
-  - Solo tiene datos hasta ayer: si se le pide el día de hoy, responde con un error 400.
-  - A veces dice que envía HTML (Content-Type: text/html) aunque envía JSON. Por eso el JSON
-    se lee directamente de los bytes: si se dejara a requests convertirlo en texto, lo leería
-    como Latin-1 y estropearía las tildes ("Dirección" pasaría a ser "DirecciÃ³n").
+La API tiene un par de manías. Solo tiene datos hasta ayer, y si se le pide el día de hoy
+responde con un error 400. Y a veces dice que envía HTML (Content-Type: text/html) cuando en
+realidad envía JSON: si se dejara a requests convertir eso en texto, lo leería como Latin-1
+y "Dirección" acabaría como "DirecciÃ³n". Por eso el JSON se lee directamente de los bytes.
 
-Si la descarga falla, Airflow la reintenta (ver los reintentos en el DAG).
+Si la descarga falla, Airflow la reintenta (los reintentos están en el DAG).
 """
 
 import json

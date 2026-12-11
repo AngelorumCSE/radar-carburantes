@@ -1,15 +1,16 @@
-"""Lago de datos en Amazon S3: guarda cada día en dos capas.
+"""Lago de datos en Amazon S3. Cada día se guarda en dos capas:
 
   bruto/precios/fecha=2026-12-10/estaciones.json.gz          la respuesta de la API, tal cual
   procesado/estaciones/fecha=2026-12-10/estaciones.parquet   las tablas ya limpias
   procesado/precios/fecha=2026-12-10/precios.parquet
 
-Guardar la respuesta original permite volver a transformar cualquier día sin pedírselo otra
-vez al Ministerio. Las carpetas «fecha=...» son particiones que AWS Athena y Glue entienden.
+Con la respuesta original guardada, cualquier día se puede volver a transformar sin pedírselo
+otra vez al Ministerio. Las carpetas «fecha=...» son particiones que entienden AWS Athena y
+Glue, por si algún día se quiere consultar el lago directamente.
 
-En local se usa un simulador de S3 (S3_ENDPOINT_URL). En AWS, boto3 (la librería oficial de
-AWS para Python) usa las credenciales habituales: un rol de IAM o las variables
-AWS_ACCESS_KEY_ID y AWS_SECRET_ACCESS_KEY.
+En local, S3_ENDPOINT_URL apunta a un simulador de S3. En AWS, boto3 coge las credenciales de
+siempre, que pueden ser un rol de IAM o las variables AWS_ACCESS_KEY_ID y
+AWS_SECRET_ACCESS_KEY.
 """
 
 import gzip
@@ -43,7 +44,7 @@ class LagoS3:
         )
 
     def crear_bucket(self) -> None:
-        """Crea el bucket si no existe. Solo se usa en local: en AWS ya está creado."""
+        """Crea el bucket si no existe. Solo hace falta en local; en AWS ya estará creado."""
         existentes = [b["Name"] for b in self.cliente.list_buckets()["Buckets"]]
         if self.bucket in existentes:
             return

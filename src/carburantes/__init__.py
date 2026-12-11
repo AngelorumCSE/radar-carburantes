@@ -1,8 +1,7 @@
-"""Paquete del ETL de precios de carburantes.
+"""Paquete con toda la lógica del ETL de precios de carburantes.
 
-Aquí está toda la lógica del proyecto. El DAG de Airflow (dags/) y la API en Flask
-(carburantes/api.py) solo llaman a estas funciones, así que todo se puede probar sin
-tener Airflow funcionando.
+El DAG de Airflow (dags/) y la API en Flask (api.py) se limitan a llamar a estas funciones.
+Por eso casi todo se puede probar sin tener Airflow en marcha.
 """
 
 __version__ = "1.0.0"

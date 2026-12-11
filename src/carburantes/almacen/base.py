@@ -1,11 +1,10 @@
-"""Lo que tienen en común los dos almacenes: las consultas que usa la API.
+"""Las consultas que usa la API, comunes a los dos almacenes.
 
-Cada almacén solo implementa tres métodos: preparar (crear sus tablas), cargar_dia y
-consultar. Las consultas se escriben aquí una sola vez, en SQL estándar que entienden igual
-BigQuery, Postgres y SQLite:
-  - {precios} y {estaciones} se sustituyen por el nombre completo de cada tabla;
-  - los valores van como parámetros (:fecha, :producto...), nunca pegados al texto de la
-    consulta, para evitar la inyección SQL.
+Cada almacén implementa solo preparar (crear sus tablas), cargar_dia y consultar. Las
+consultas se escriben aquí una vez, en SQL estándar que BigQuery, Postgres y SQLite entienden
+igual. {precios} y {estaciones} se sustituyen después por el nombre completo de cada tabla, y
+los valores van siempre como parámetros (:fecha, :producto...), nunca pegados al texto de la
+consulta, que es como se evita la inyección SQL.
 """
 
 from datetime import date
@@ -34,7 +33,7 @@ class Almacen:
 
     def ultima_fecha(self) -> date | None:
         """El último día cargado. Se mira en estaciones porque es la última tabla que se
-        carga: si un día está ahí, sus precios ya están cargados."""
+        carga, así que si un día está ahí, sus precios también."""
         return self.consultar("SELECT MAX(fecha) AS fecha FROM {estaciones}")[0]["fecha"]
 
     def precio_por_provincia(self, fecha: date, producto: str) -> list[dict]:

@@ -1,7 +1,7 @@
 """Objetos que comparten las pruebas (fixtures de pytest).
 
-Ninguna prueba usa Internet ni la nube: la API del Ministerio se simula con responses, S3
-con moto y el almacén es una base de datos SQLite en un archivo temporal.
+Ninguna prueba sale a Internet ni toca la nube. La API del Ministerio se simula con
+responses y S3 con moto, y el almacén es una base de datos SQLite en un archivo temporal.
 """
 
 import pytest

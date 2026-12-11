@@ -20,7 +20,7 @@ x-configuracion-etl: &configuracion-etl
   GOOGLE_APPLICATION_CREDENTIALS: ${GOOGLE_APPLICATION_CREDENTIALS:-}
   CALIDAD_MIN_ESTACIONES: ${CALIDAD_MIN_ESTACIONES:-7000}
 
-# Lo que comparten los contenedores de Airflow: la imagen, la configuración y las carpetas
+# Parte común de los contenedores de Airflow
 x-airflow: &airflow
   build:
     context: .
