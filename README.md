@@ -400,20 +400,20 @@ Cada archivo empieza con un comentario que explica para qué sirve. Este es el m
 llama a quién:
 
 ```mermaid
-flowchart TD
+flowchart LR
   DAG["dags/precios_carburantes.py<br/>el DAG y sus cuatro tareas"] --> PIPE["pipeline.py<br/>los cuatro pasos"]
   PIPE --> EXT["extraccion.py<br/>descarga del Ministerio"]
   PIPE --> TRA["transformacion.py<br/>del JSON a las tablas"]
   PIPE --> CAL["calidad.py<br/>comprobaciones"]
   PIPE --> LAGO["lago.py<br/>S3"]
   PIPE --> ALM["almacen/<br/>BigQuery o Postgres"]
+  EST["estado.py<br/>la insignia"] --> ALM
   WSGI["wsgi.py<br/>entrada en Vercel"] --> API["api.py<br/>la API en Flask"]
   API --> ALM
   API --> REL["relevo.py<br/>relevo hacia el Ministerio"]
-  EST["estado.py<br/>la insignia"] --> ALM
 ```
 
-Para seguir un día de principio a fin, empieza por el DAG y baja por las flechas.
+Para seguir un día de principio a fin, empieza por el DAG y sigue las flechas.
 `pipeline.py` llama a `extraccion.py`, `transformacion.py` y `calidad.py`, en ese orden, y va
 dejando los datos en el lago hasta que el almacén los publica. De ahí los lee `api.py`. Lo
 demás (`relevo.py`, `wsgi.py` y `estado.py`) solo lo usa la versión publicada. En el dibujo
