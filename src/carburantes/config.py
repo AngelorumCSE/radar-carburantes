@@ -14,6 +14,10 @@ URL_API_MINISTERIO = (
     "https://energia.serviciosmin.gob.es/ServiciosRESTCarburantes/PreciosCarburantes"
 )
 
+# Audiencia de los tokens de Google con los que el ETL se identifica ante el relevo de la API
+# (ver relevo.py). Un token pedido para otra audiencia no sirve aquí.
+AUDIENCIA_RELEVO = "precios-carburantes-relevo"
+
 
 def _variable(nombre: str, por_defecto=None):
     """El valor de una variable de entorno, o el valor por defecto si no existe o está vacía."""
@@ -25,6 +29,7 @@ class Ajustes:
     """Toda la configuración. Los valores por defecto sirven para trabajar en local."""
 
     url_api: str = URL_API_MINISTERIO
+    token_api: str | None = None  # solo para descargar a través del relevo (ver relevo.py)
 
     # Lago de datos en S3
     s3_bucket: str = "precios-carburantes"
@@ -41,11 +46,15 @@ class Ajustes:
     # Si llegan menos gasolineras, la descarga se da por incompleta (hoy hay unas 11.500)
     min_estaciones: int = 7000
 
+    # Cuenta de servicio de Google que puede usar el relevo de la API. Sin ella, está apagado
+    relevo_cuenta: str | None = None
+
     @classmethod
     def desde_entorno(cls) -> "Ajustes":
         """Crea los ajustes a partir de las variables de entorno."""
         return cls(
             url_api=_variable("CARBURANTES_API_URL", cls.url_api),
+            token_api=_variable("CARBURANTES_API_TOKEN"),
             s3_bucket=_variable("S3_BUCKET", cls.s3_bucket),
             s3_endpoint_url=_variable("S3_ENDPOINT_URL"),
             s3_crear_bucket=_variable("S3_CREAR_BUCKET", "false").lower() == "true",
@@ -55,4 +64,5 @@ class Ajustes:
             bigquery_proyecto=_variable("BIGQUERY_PROYECTO"),
             bigquery_dataset=_variable("BIGQUERY_DATASET", cls.bigquery_dataset),
             min_estaciones=int(_variable("CALIDAD_MIN_ESTACIONES", cls.min_estaciones)),
+            relevo_cuenta=_variable("RELEVO_CUENTA"),
         )

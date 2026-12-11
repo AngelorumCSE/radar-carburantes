@@ -7,6 +7,8 @@
     GET /api/v1/precios/evolucion     evolución diaria del precio de un carburante
     GET /api/v1/gasolineras/baratas   las gasolineras más baratas
     GET /api/v1/gasolineras/<id>      ficha de una gasolinera con todos sus precios
+    GET /ministerio/...               relevo hacia la API del Ministerio, solo para el ETL
+                                      (ver relevo.py)
 
 Si no se indica la fecha (?fecha=AAAA-MM-DD), se usa el último día cargado. Todas las
 respuestas, también los errores, son JSON. En Docker se sirve con gunicorn:
@@ -22,19 +24,23 @@ from werkzeug.exceptions import HTTPException
 from carburantes.almacen import Almacen, crear_almacen
 from carburantes.config import Ajustes
 from carburantes.productos import POR_ID, PRODUCTOS
+from carburantes.relevo import relevo
 
 # Todas las rutas de datos empiezan por /api/v1
 rutas = Blueprint("api", __name__, url_prefix="/api/v1")
 
 
-def create_app(almacen: Almacen | None = None) -> Flask:
+def create_app(almacen: Almacen | None = None, ajustes: Ajustes | None = None) -> Flask:
     """Crea la aplicación. Las pruebas le pasan un almacén con datos de ejemplo."""
+    ajustes = ajustes or Ajustes.desde_entorno()
     app = Flask(__name__)
     app.json.ensure_ascii = False  # las tildes tal cual, sin convertirlas en códigos
     app.json.sort_keys = False  # los campos, en el orden en que se escriben
     app.json.default = a_json  # las fechas, como "2026-12-10"
-    app.extensions["almacen"] = almacen or crear_almacen(Ajustes.desde_entorno())
+    app.extensions["almacen"] = almacen or crear_almacen(ajustes)
+    app.config["RELEVO_CUENTA"] = ajustes.relevo_cuenta
     app.register_blueprint(rutas)
+    app.register_blueprint(relevo)
 
     @app.get("/health")
     def salud():

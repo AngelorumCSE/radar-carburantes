@@ -44,7 +44,7 @@ def extraer(fecha: date, ajustes: Ajustes) -> dict:
     lago = LagoS3(ajustes)
     if ajustes.s3_crear_bucket:
         lago.crear_bucket()
-    contenido = descargar_dia(fecha, ajustes.url_api)
+    contenido = descargar_dia(fecha, ajustes.url_api, ajustes.token_api)
     lago.guardar_bruto(fecha, contenido)
     log.info("Descargado el %s: %d bytes", fecha, len(contenido))
     return {"fecha": str(fecha)}

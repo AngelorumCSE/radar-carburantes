@@ -1,9 +1,11 @@
 """Pruebas de la descarga, con la API del Ministerio simulada (librería responses)."""
 
+import gzip
 from datetime import date
 
 import pytest
 import responses
+from responses import matchers
 
 from carburantes.extraccion import descargar_dia, leer_listado, url_del_dia
 from tests.ayudas import DIA, URL_API, como_bytes, respuesta_api
@@ -23,6 +25,19 @@ def test_descarga_y_conserva_las_tildes_aunque_diga_text_html():
     primera = leer_listado(descargar_dia(DIA, URL_API))["ListaEESSPrecio"][0]
     assert primera["Rótulo"] == "REPSOL"
     assert primera["Provincia"] == "MÁLAGA"
+
+
+@responses.activate
+def test_a_traves_del_relevo_envia_el_token_y_descomprime_la_respuesta():
+    # El relevo (relevo.py) pide un token y devuelve el JSON comprimido con gzip
+    responses.get(
+        URL_DIA,
+        body=gzip.compress(como_bytes(respuesta_api())),
+        headers={"Content-Encoding": "gzip"},
+        match=[matchers.header_matcher({"Authorization": "Bearer token-de-google"})],
+    )
+    listado = leer_listado(descargar_dia(DIA, URL_API, token="token-de-google"))
+    assert len(listado["ListaEESSPrecio"]) == 8
 
 
 @responses.activate

@@ -111,8 +111,12 @@ def test_si_la_api_falla_no_se_guarda_nada(ajustes, aws):
 
 def test_ajustes_desde_variables_de_entorno(entorno, ajustes, monkeypatch):
     monkeypatch.setenv("S3_ENDPOINT_URL", "")  # vacía: S3 de AWS
+    monkeypatch.setenv("CARBURANTES_API_TOKEN", "token-de-google")
+    monkeypatch.setenv("RELEVO_CUENTA", "etl@proyecto.iam.gserviceaccount.com")
     leidos = Ajustes.desde_entorno()
     assert leidos.url_api == URL_API
+    assert leidos.token_api == "token-de-google"
+    assert leidos.relevo_cuenta == "etl@proyecto.iam.gserviceaccount.com"
     assert leidos.s3_crear_bucket is True
     assert leidos.s3_endpoint_url is None
     assert leidos.database_url == ajustes.database_url

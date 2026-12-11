@@ -39,9 +39,13 @@ def leer_listado(contenido: bytes) -> dict:
     return datos
 
 
-def descargar_dia(fecha: date, url_base: str) -> bytes:
-    """Descarga el listado de un día y lo devuelve tal cual (en bytes), ya comprobado."""
-    respuesta = requests.get(url_del_dia(url_base, fecha), headers=CABECERAS, timeout=120)
+def descargar_dia(fecha: date, url_base: str, token: str | None = None) -> bytes:
+    """Descarga el listado de un día y lo devuelve tal cual (en bytes), ya comprobado.
+
+    El token solo hace falta para descargar a través del relevo de la API (ver relevo.py).
+    """
+    cabeceras = CABECERAS | ({"Authorization": f"Bearer {token}"} if token else {})
+    respuesta = requests.get(url_del_dia(url_base, fecha), headers=cabeceras, timeout=120)
     if respuesta.status_code != 200:
         raise RuntimeError(
             f"La API respondió HTTP {respuesta.status_code} al pedir el {fecha}: "

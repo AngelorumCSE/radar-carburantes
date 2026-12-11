@@ -10,7 +10,7 @@ version = "1.0.0"
 description = "ETL diario de los precios de carburantes de España con Airflow, S3 y BigQuery, y una API REST en Flask."
 readme = "README.md"
 requires-python = ">=3.12"
-# Librerías que necesita el ETL. Las versiones exactas las fijan las restricciones
+# Librerías que necesitan el ETL y la API. Las versiones exactas las fijan las restricciones
 # oficiales de Airflow (ver los Dockerfiles y la CI); aquí solo van los mínimos.
 dependencies = [
   "requests>=2.31",               # descargar de la API del Ministerio
@@ -20,10 +20,11 @@ dependencies = [
   "google-cloud-bigquery>=3.20",  # Google BigQuery
   "sqlalchemy>=2.0",              # Postgres (y SQLite en las pruebas)
   "psycopg[binary]>=3.1",         # el conector de Postgres que usa SQLAlchemy
+  "flask>=3.0",                   # la API (aquí y no como extra, para que Vercel la encuentre)
 ]
 
 [project.optional-dependencies]
-api = ["flask>=3.0", "gunicorn>=22"]  # la API y el servidor que la sirve en Docker
+api = ["gunicorn>=22"]  # el servidor que sirve la API en Docker
 dev = ["pytest>=8", "pytest-cov>=5", "moto[s3]>=5", "responses>=0.25", "ruff>=0.6"]  # pruebas y estilo
 
 [tool.setuptools.packages.find]

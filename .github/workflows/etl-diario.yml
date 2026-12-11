@@ -54,13 +54,23 @@ jobs:
           pip install "apache-airflow==${AIRFLOW_VERSION}" .
           --constraint "https://raw.githubusercontent.com/apache/airflow/constraints-${AIRFLOW_VERSION}/constraints-${PYTHON_VERSION}.txt"
       - name: Entrar en Google Cloud
+        id: google
         uses: google-github-actions/auth@v3
         with:
           workload_identity_provider: ${{ vars.GCP_PROVEEDOR_WIF }}
           service_account: ${{ vars.GCP_CUENTA_SERVICIO }}
+          # Además de las credenciales para BigQuery, un token de identidad para el relevo de
+          # la API (ver src/carburantes/relevo.py). Caduca en una hora.
+          token_format: id_token
+          id_token_audience: precios-carburantes-relevo
+          id_token_include_email: true
       - name: Ejecutar el DAG
         env:
           FECHA: ${{ inputs.fecha }}
+          # El Ministerio no acepta conexiones desde Estados Unidos, donde están los servidores
+          # de GitHub, así que la descarga pasa por el relevo de la API, que está en Fráncfort
+          CARBURANTES_API_URL: ${{ vars.CARBURANTES_API_URL }}
+          CARBURANTES_API_TOKEN: ${{ steps.google.outputs.id_token }}
         run: |
           airflow db migrate
           if [ -n "$FECHA" ]; then
