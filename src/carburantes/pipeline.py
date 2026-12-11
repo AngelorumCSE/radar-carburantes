@@ -1,6 +1,6 @@
-"""Los cuatro pasos del ETL. El DAG de Airflow ejecuta cada uno en su propia tarea:
+"""Los cinco pasos del ETL. El DAG de Airflow ejecuta cada uno en su propia tarea:
 
-    extraer -> transformar -> validar -> cargar
+    extraer -> transformar -> validar -> cargar -> publicar
 
 Cada paso lee de S3 lo que dejó el anterior y devuelve un resumen pequeño, un diccionario con
 el día que se procesa y, desde transformar, la fecha que trae la respuesta y cuántos precios
@@ -12,7 +12,7 @@ import logging
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from carburantes import calidad, transformacion
+from carburantes import calidad, fichas, transformacion
 from carburantes.almacen import crear_almacen
 from carburantes.config import Ajustes
 from carburantes.extraccion import descargar_dia, leer_listado
@@ -101,4 +101,22 @@ def cargar(resumen: dict, ajustes: Ajustes) -> dict:
         fecha, lago.leer_tabla("estaciones", fecha), lago.leer_tabla("precios", fecha)
     )
     log.info("Cargado el %s en %s", fecha, almacen.nombre)
+    return resumen
+
+
+def publicar(resumen: dict, ajustes: Ajustes) -> dict:
+    """Paso 5: guarda en MongoDB una ficha por gasolinera con sus precios del día, para la
+    búsqueda por cercanía de la API (ver fichas.py). Sin MONGODB_URI, no hace nada."""
+    fecha = date.fromisoformat(resumen["fecha"])
+    if not ajustes.mongodb_uri:
+        log.info("Sin MONGODB_URI: el %s no se publica en MongoDB", fecha)
+        return resumen
+    lago = LagoS3(ajustes)
+    del_dia = fichas.crear_fichas(
+        lago.leer_tabla("estaciones", fecha), lago.leer_tabla("precios", fecha), fecha
+    )
+    if fichas.publicar_fichas(del_dia, fecha, ajustes.mongodb_uri):
+        log.info("Publicadas en MongoDB %d fichas del %s", len(del_dia), fecha)
+    else:
+        log.info("MongoDB ya tiene un día posterior al %s: no se toca", fecha)
     return resumen

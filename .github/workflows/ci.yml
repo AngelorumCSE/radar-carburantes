@@ -85,6 +85,20 @@ jobs:
           done
           docker compose exec -T airflow-scheduler airflow dags list-runs precios_carburantes
           exit 1
+      - name: Las gasolineras cercanas salen de MongoDB
+        run: |
+          # publicar va después de cargar, así que se le dan unos segundos más. A menos de
+          # 10 km del centro de Málaga hay dos gasolineras de ejemplo con gasóleo A
+          url="http://localhost:8000/api/v1/gasolineras/cerca?lat=36.7213&lon=-4.4214&km=10&producto=gasoleo_a"
+          for i in $(seq 30); do
+            if [ "$(curl -fs "$url" | jq '.gasolineras | length')" = "2" ]; then
+              curl -fs "$url" | jq .
+              exit 0
+            fi
+            sleep 5
+          done
+          curl -s "$url"
+          exit 1
       - name: Registros si algo falla
         if: failure()
         run: docker compose logs --tail=200

@@ -8,11 +8,13 @@
 ![Flask](https://img.shields.io/badge/Flask-3.1-000000?logo=flask&logoColor=white)
 ![BigQuery](https://img.shields.io/badge/BigQuery-669DF6?logo=googlebigquery&logoColor=white)
 ![Amazon S3](https://img.shields.io/badge/Amazon_S3-569A31?logo=amazons3&logoColor=white)
+![MongoDB](https://img.shields.io/badge/MongoDB-47A248?logo=mongodb&logoColor=white)
 ![Docker](https://img.shields.io/badge/Docker_Compose-2496ED?logo=docker&logoColor=white)
 [![Licencia MIT](https://img.shields.io/badge/licencia-MIT-green)](LICENSE)
 
 Cada mañana, este proyecto guarda los precios de todas las gasolineras de España (unas
-11.500) y los publica en una API REST. Es la parte de datos de
+11.500) y los publica en una API REST, que también sabe buscar las que están cerca de un
+punto. Es la parte de datos de
 [gasolineras-cercanas](https://github.com/AngelorumCSE/gasolineras-cercanas): aquella web
 enseña los precios de ahora mismo y aquí se construye el histórico para poder analizarlo.
 
@@ -25,12 +27,15 @@ de ejemplo en la portada, y se actualiza sola cada mañana sin coste (ver
 > and keeps the raw JSON in an S3 data lake. The data is turned into clean Parquet tables with
 > pandas, and they must pass data-quality checks (write-audit-publish) before the day goes into
 > Google BigQuery. Tables are partitioned by date and each load replaces a single partition, so
-> re-runs and backfills never duplicate anything. A small Flask API serves the results, with SQL
-> that uses CTEs and window functions (LAG, ROW_NUMBER and a 7-day moving average). Locally
-> it all runs with Docker Compose, with Postgres and an S3 emulator standing in for the cloud,
-> and GitHub Actions checks every push with a full end-to-end run in Docker. The live version
-> costs nothing: GitHub Actions runs the DAG every morning, Backblaze B2 serves as S3, BigQuery
-> runs in its free sandbox and Vercel hosts the API in Frankfurt. The Ministry only accepts
+> re-runs and backfills never duplicate anything. A last task writes one MongoDB document per
+> station, with its prices nested and a 2dsphere index, so the API can find the stations within
+> a few kilometres of a point. A small Flask API serves the results, with SQL that uses CTEs
+> and window functions (LAG, ROW_NUMBER and a 7-day moving average) and a $geoNear
+> aggregation for the nearby search. Locally it all runs with Docker Compose, with Postgres,
+> MongoDB and an S3 emulator standing in for the cloud, and GitHub Actions checks every push
+> with a full end-to-end run in Docker. The live version costs nothing: GitHub Actions runs the
+> DAG every morning, Backblaze B2 serves as S3, BigQuery runs in its free sandbox, MongoDB
+> Atlas on its free cluster and Vercel hosts the API in Frankfurt. The Ministry only accepts
 > connections from the EU, so the API also relays the daily download for the US-based GitHub
 > runners, accepting only Google-signed tokens from the ETL.
 
@@ -41,14 +46,16 @@ flowchart TD
   M["API REST del Ministerio"] --> dag
   subgraph dag ["DAG de Airflow (cada mañana)"]
     direction LR
-    X[extraer] --> T[transformar] --> V[validar] -->|si pasa la calidad| C[cargar]
+    X[extraer] --> T[transformar] --> V[validar] -->|si pasa la calidad| C[cargar] --> P[publicar]
   end
   dag -.->|"JSON bruto y Parquet"| S3[("Lago de datos en S3")]
   dag -->|"el día, ya validado"| BQ[("BigQuery")]
+  dag -->|"una ficha por gasolinera"| MG[("MongoDB")]
   BQ --> F["API REST en Flask"]
+  MG -->|"gasolineras cercanas"| F
 ```
 
-Cada mañana, un DAG de Airflow procesa el día anterior en cuatro tareas:
+Cada mañana, un DAG de Airflow procesa el día anterior en cinco tareas:
 
 1. `extraer` descarga el día de la API del Ministerio y guarda la respuesta tal cual,
    comprimida, en S3 (`bruto/`).
@@ -58,6 +65,9 @@ Cada mañana, un DAG de Airflow procesa el día anterior en cuatro tareas:
    no se publica.
 4. `cargar` sustituye ese día en BigQuery (o en Postgres, en local), que es de donde lee la
    API.
+5. `publicar` guarda en MongoDB una ficha por gasolinera, con sus precios del día dentro,
+   para la ruta que busca las gasolineras cercanas a un punto (ver
+   [Gasolineras cercanas con MongoDB](#gasolineras-cercanas-con-mongodb)).
 
 Entre una tarea y la siguiente solo viaja por XCom un resumen pequeño: el día que se procesa,
 la fecha que trae la respuesta del Ministerio y cuántos precios se descartaron. Los datos van
@@ -182,6 +192,7 @@ consultas de ejemplo para quien llega desde el navegador.
 | `GET /api/v1/precios/variacion?producto=gasoleo_a` | Cuánto ha cambiado el precio medio de cada provincia desde el día cargado anterior, de la que más sube a la que más baja |
 | `GET /api/v1/gasolineras/baratas?producto=gasoleo_a&provincia=29&limite=10` | Las gasolineras más baratas |
 | `GET /api/v1/gasolineras/baratas-por-provincia?producto=gasoleo_a&por_provincia=3` | Las más baratas de cada provincia (de 1 a 10 por provincia) |
+| `GET /api/v1/gasolineras/cerca?lat=36.72&lon=-4.42&km=5&producto=gasoleo_a` | Las gasolineras que venden ese carburante a menos de `km` kilómetros de un punto (de 1 a 50), de la más cercana a la más lejana. Sale de MongoDB |
 | `GET /api/v1/gasolineras/{id}` | La ficha de una gasolinera con todos sus precios |
 
 `provincia` es el código del INE (29 es Málaga). Un ejemplo con los datos de prueba
@@ -258,6 +269,71 @@ más baratas de cada provincia numeran las gasolineras con `ROW_NUMBER()` dentro
 provincia y se quedan con los primeros puestos. Es `ROW_NUMBER` y no `RANK` para que un
 empate no devuelva más gasolineras de las pedidas.
 
+## Gasolineras cercanas con MongoDB
+
+La ruta `/api/v1/gasolineras/cerca` devuelve las gasolineras que hay a menos de unos
+kilómetros de un punto, de la más cercana a la más lejana y con el precio del carburante
+pedido. No sale de BigQuery sino de MongoDB.
+
+BigQuery está pensado para recorrer muchas filas de una vez, como hace la media de cada
+provincia. Buscar las gasolineras a menos de 5 km de un punto es otra cosa: una consulta
+pequeña y frecuente, que MongoDB resuelve con un índice geográfico (`2dsphere`) sin recorrer
+todas las fichas.
+
+Después de cargar el día, el paso `publicar` guarda en la colección `gasolineras` una ficha
+por gasolinera (`src/carburantes/fichas.py`):
+
+```json
+{
+  "_id": "12021",
+  "rotulo": "PLENOIL",
+  "direccion": "CALLE HERMANOS LUMIERE, 1",
+  "municipio": "Málaga",
+  "provincia": "Málaga",
+  "id_provincia": "29",
+  "ubicacion": {"type": "Point", "coordinates": [-4.474472, 36.700583]},
+  "precios": {"gasoleo_a": 1.299, "gasolina_95_e5": 1.399},
+  "fecha": "2026-12-10"
+}
+```
+
+En las coordenadas va primero la longitud, como pide GeoJSON; al revés, Málaga caería en
+Tanzania. Las gasolineras sin coordenadas válidas se guardan sin `ubicacion` y el índice no
+las tiene en cuenta. En Postgres o en BigQuery, los precios están en otra tabla y hay que
+unirlas. Aquí cada ficha lleva los suyos, así que una sola lectura trae todo lo que devuelve
+la ruta.
+
+La consulta es una agregación con `$geoNear`, que usa el índice y entrega las gasolineras ya
+ordenadas por distancia, con la distancia calculada:
+
+```python
+coleccion.aggregate(
+    [
+        {
+            "$geoNear": {
+                "near": {"type": "Point", "coordinates": [lon, lat]},
+                "distanceField": "distancia_m",
+                "maxDistance": km * 1000,
+                "spherical": True,
+                "query": {f"precios.{producto}": {"$exists": True}},  # solo las que lo venden
+            }
+        },
+        {"$limit": limite},
+        {"$project": ...},  # solo los campos que devuelve la ruta
+    ]
+)
+```
+
+Repetir `publicar` no duplica nada. Cada ficha lleva como `_id` el identificador de la
+gasolinera y sustituye a la que hubiera (`ReplaceOne` con `upsert`), que es la misma idea que
+cargar cada día en su partición. Después se borran las fichas de otros días, que son las de
+gasolineras que ya no aparecen en el listado. MongoDB guarda solo el último día, porque el
+histórico ya está en el almacén; por eso, si se vuelve a procesar un día pasado, `publicar`
+no toca nada cuando MongoDB ya tiene uno más reciente.
+
+Sin `MONGODB_URI`, el paso `publicar` no hace nada y la ruta responde 404, igual que el relevo
+está apagado sin `RELEVO_CUENTA`.
+
 ## En la nube, gratis
 
 La versión publicada funciona sola, sin servidores propios y sin tarjeta de crédito. Se puede
@@ -266,6 +342,7 @@ probar con estas direcciones:
 - https://precios-carburantes.vercel.app/api/v1/estado
 - https://precios-carburantes.vercel.app/api/v1/precios/provincias?producto=gasoleo_a
 - https://precios-carburantes.vercel.app/api/v1/gasolineras/baratas?producto=gasoleo_a&provincia=29&limite=5
+- https://precios-carburantes.vercel.app/api/v1/gasolineras/cerca?lat=36.7213&lon=-4.4214&km=5&producto=gasoleo_a
 
 ```mermaid
 flowchart LR
@@ -274,7 +351,9 @@ flowchart LR
   V --> M["API del Ministerio<br/>(solo acepta la UE)"]
   DAG --> B2[("Backblaze B2<br/>(API de S3)")]
   DAG --> BQ[("BigQuery<br/>(sandbox)")]
+  DAG --> MG[("MongoDB Atlas<br/>(clúster gratuito)")]
   BQ --> V
+  MG --> V
 ```
 
 | Pieza | Servicio | Plan gratuito |
@@ -282,6 +361,7 @@ flowchart LR
 | Reloj del ETL | GitHub Actions | Sin coste en repositorios públicos |
 | Lago de datos | Backblaze B2, con su API de S3 | 10 GB |
 | Almacén | Sandbox de BigQuery | 10 GB y 1 TB de consultas al mes |
+| Búsqueda por cercanía | MongoDB Atlas | Clúster gratuito de 512 MB |
 | API | Vercel | Plan Hobby |
 
 Así va una mañana cualquiera:
@@ -301,12 +381,12 @@ sequenceDiagram
   Note right of M: solo acepta<br/>conexiones de la UE
   M-->>V: el día entero (unos 12 MB de JSON)
   V-->>GH: el JSON comprimido (menos de 1 MB)
-  Note over GH,G: el DAG sigue en la máquina de GitHub:<br/>guarda en B2, valida y carga en BigQuery
+  Note over GH,G: el DAG sigue en la máquina de GitHub:<br/>guarda en B2, valida, carga en BigQuery<br/>y publica las fichas en MongoDB Atlas
 ```
 
 GitHub Actions hace de reloj. Cada mañana, a las 7:17 en invierno y a las 8:17 en verano, el
 workflow `etl-diario.yml` instala Airflow y ejecuta el DAG con `airflow dags test`, que corre
-las cuatro tareas en la propia máquina de GitHub y termina con error si alguna falla. Así no
+las cinco tareas en la propia máquina de GitHub y termina con error si alguna falla. Así no
 hace falta un Airflow encendido todo el día: la máquina dura unos dos minutos y se apaga al
 acabar. Antes de apagarse, `python -m carburantes.estado` apunta el último día cargado en
 `estado/ultima_carga.json`, que es lo que enseña la insignia de arriba. Ese commit diario
@@ -336,6 +416,13 @@ lleva un token de identidad firmado por Google para la cuenta `etl-carburantes`,
 consigue con la misma federación, y el relevo comprueba la firma antes de hacer nada
 (`src/carburantes/relevo.py`).
 
+MongoDB Atlas tiene dos usuarios de base de datos: `etl`, que lee y escribe solo en la base
+`carburantes`, y `api`, que solo lee. Es el mismo reparto que las dos cuentas de servicio de
+Google. Ni GitHub Actions ni Vercel salen a Internet con una dirección fija, así que Atlas
+acepta conexiones desde cualquiera y la protección queda en las contraseñas, largas y
+generadas por Atlas. El clúster gratuito se pausa si pasa 30 días sin conexiones, cosa que no
+ocurre porque el ETL se conecta cada mañana.
+
 B2 tiene su propia manía. Al subir un archivo, boto3 pregunta antes si puede enviarlo
 (`Expect: 100-continue`), y B2 contesta con una cabecera de más que rompe la respuesta. El
 lago se salta esa pregunta, cosa que a S3 de AWS le da igual (ver `lago.py`).
@@ -345,10 +432,11 @@ las tablas de BigQuery no están en la lista porque los crea el ETL la primera v
 
 | Dónde | Qué hay |
 |---|---|
-| GitHub | Variables del repositorio con el proyecto de Google, el proveedor y la cuenta de la federación, el bucket con su dirección y su región, y la dirección del relevo. Como secretos, solo las dos claves del lago. Los nombres están en `etl-diario.yml` |
+| GitHub | Variables del repositorio con el proyecto de Google, el proveedor y la cuenta de la federación, el bucket con su dirección y su región, y la dirección del relevo. Como secretos, las dos claves del lago y `MONGODB_URI`, con el usuario `etl`. Los nombres están en `etl-diario.yml` |
 | Google Cloud | Un proyecto con BigQuery en modo sandbox, dos cuentas de servicio (`etl-carburantes`, que escribe, y `api-carburantes`, que solo lee) y la federación que deja a este repositorio usar la primera |
-| Vercel | El proyecto enlazado al repositorio y cuatro variables: `ALMACEN`, `BIGQUERY_PROYECTO`, `RELEVO_CUENTA` y `GOOGLE_CREDENTIALS_JSON` |
+| Vercel | El proyecto enlazado al repositorio y cinco variables: `ALMACEN`, `BIGQUERY_PROYECTO`, `RELEVO_CUENTA`, `GOOGLE_CREDENTIALS_JSON` y `MONGODB_URI`, esta con el usuario `api` |
 | Backblaze B2 | Un bucket y una clave de aplicación que solo sirve para ese bucket |
+| MongoDB Atlas | Un clúster gratuito en Fráncfort, los usuarios `etl` y `api`, y acceso desde cualquier dirección. La base, la colección y el índice los crea el ETL |
 
 ## Ejecutar en local
 
@@ -362,6 +450,7 @@ docker compose up -d --build     # o: make arrancar
 - API: http://localhost:8000 (la portada, con consultas de ejemplo).
 - Almacén (Postgres): `localhost:5433`, con base de datos, usuario y contraseña
   `carburantes`.
+- MongoDB: `mongodb://localhost:27018/carburantes`, sin usuario (para mongosh o Compass).
 
 Por dentro se levantan estos contenedores, y uno más, `airflow-init`, que prepara la base de
 datos de Airflow y termina:
@@ -375,14 +464,17 @@ flowchart LR
     SCH["airflow-scheduler<br/>ejecuta las tareas"]
     S3[("s3: simulador moto<br/>en :5001")]
     PG[("postgres en :5433<br/>bases airflow y carburantes")]
+    MG[("mongo en :27018<br/>fichas de las gasolineras")]
     API["api: Flask con gunicorn<br/>en :8000"]
   end
   SCH --> S3
   SCH --> PG
+  SCH --> MG
   AS --> PG
   DP --> PG
   SCH -. "estado de las tareas" .-> AS
   PG --> API
+  MG --> API
 ```
 
 Al arrancar, el DAG ya está activo y carga el día de ayer (necesita Internet). Con datos
@@ -424,6 +516,10 @@ Usuario de trabajos de BigQuery, y guarda su clave en `credenciales/` (ver
 `credenciales/LEEME.md`). Sirve el sandbox gratuito, que no pide tarjeta, porque el proyecto
 no usa DML. Eso sí, en el sandbox las tablas y las particiones se borran solas a los 60 días.
 
+Para MongoDB Atlas, crea un clúster gratuito y un usuario que pueda leer y escribir en la base
+`carburantes`, y pon su dirección de conexión (`mongodb+srv://...`) en `MONGODB_URI`. La
+colección y su índice geográfico los crea el paso `publicar` la primera vez.
+
 Con credenciales de verdad, cambia también `AIRFLOW_JWT_SECRET` y no expongas Airflow fuera
 de tu ordenador, porque en local entra cualquiera sin contraseña.
 
@@ -436,13 +532,15 @@ make estilo     # ruff
 ```
 
 Las pruebas no salen a Internet ni tocan la nube. La API del Ministerio se simula con
-`responses`, S3 con `moto` y BigQuery con un cliente de mentira, y como almacén se usa
-SQLite. Se prueban la limpieza de los datos, la calidad, las cargas repetidas, las consultas
-y cada ruta de la API, relevo incluido. El DAG también se ejecuta entero, con `dag.test()`.
+`responses`, S3 con `moto`, y BigQuery y MongoDB con objetos de mentira (`MagicMock`); como
+almacén se usa SQLite. Se prueban la limpieza de los datos, la calidad, las cargas repetidas,
+las fichas de MongoDB, las consultas y cada ruta de la API, relevo incluido. El DAG también se
+ejecuta entero, con `dag.test()`.
 
 En cada `push`, GitHub Actions pasa `ruff` y las pruebas con Airflow 3.4, y exige que
 cubran al menos el 90 % del código. Después levanta todo con Docker y una API del Ministerio
-simulada, espera a que el DAG cargue un día y comprueba que la API lo devuelve.
+simulada, espera a que el DAG cargue un día y comprueba que la API lo devuelve, también en la
+búsqueda por cercanía, que lee del MongoDB de docker compose.
 
 ```mermaid
 flowchart LR
@@ -458,21 +556,24 @@ llama a quién:
 
 ```mermaid
 flowchart LR
-  DAG["el DAG de Airflow<br/>(carpeta dags/)"] --> PIPE["pipeline.py<br/>los cuatro pasos"]
+  DAG["el DAG de Airflow<br/>(carpeta dags/)"] --> PIPE["pipeline.py<br/>los cinco pasos"]
   PIPE --> EXT["extraccion.py<br/>descarga del Ministerio"]
   PIPE --> TRA["transformacion.py<br/>del JSON a las tablas"]
   PIPE --> CAL["calidad.py<br/>comprobaciones"]
   PIPE --> LAGO["lago.py<br/>S3"]
   PIPE --> ALM["almacen/<br/>BigQuery o Postgres"]
+  PIPE --> FIC["fichas.py<br/>MongoDB"]
   EST["estado.py<br/>la insignia"] --> ALM
   WSGI["wsgi.py<br/>entrada en Vercel"] --> API["api.py<br/>la API en Flask"]
   API --> ALM
+  API --> FIC
   API --> REL["relevo.py<br/>hacia el Ministerio"]
 ```
 
 Para seguir un día de principio a fin, empieza por el DAG y sigue las flechas.
 `pipeline.py` llama a `extraccion.py`, `transformacion.py` y `calidad.py`, en ese orden, y va
-dejando los datos en el lago hasta que el almacén los publica. De ahí los lee `api.py`. Lo
+dejando los datos en el lago hasta que el almacén los publica; después, `fichas.py` deja en
+MongoDB las fichas para la búsqueda por cercanía. De los dos lee `api.py`. Lo
 demás (`relevo.py`, `wsgi.py` y `estado.py`) solo lo usa la versión publicada. En el dibujo
 faltan `config.py`, que lo usan casi todos, y `productos.py`, el catálogo de carburantes.
 
@@ -487,8 +588,9 @@ src/carburantes/
   transformacion.py              del JSON a las tablas estaciones y precios
   calidad.py                     comprobaciones antes de publicar
   lago.py                        lago de datos en S3 (bruto y procesado)
-  pipeline.py                    los cuatro pasos del ETL
+  pipeline.py                    los cinco pasos del ETL
   almacen/                       BigQuery, Postgres y las consultas de la API
+  fichas.py                      las fichas de las gasolineras en MongoDB
   api.py                         la API en Flask
   relevo.py                      relevo hacia el Ministerio, solo para el ETL
   estado.py                      la insignia del último día cargado

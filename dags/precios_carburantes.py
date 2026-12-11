@@ -8,11 +8,16 @@ anterior en todas las gasolineras de España y los deja listos para consultar.
 2. `transformar` lo convierte en las tablas `estaciones` y `precios` y las guarda en S3.
 3. `validar` comprueba la calidad. Si algo falla, ese día no se carga.
 4. `cargar` sustituye ese día en el almacén (BigQuery o Postgres).
+5. `publicar` guarda en MongoDB una ficha por gasolinera con sus precios, para buscar las
+   que están cerca de un punto. Sin `MONGODB_URI`, no hace nada.
 
 Para volver a procesar un día, lanza el DAG a mano con el parámetro `fecha` (AAAA-MM-DD).
 
 En la versión publicada no hay un Airflow encendido todo el día: GitHub Actions ejecuta este
 mismo DAG cada mañana con `airflow dags test` (ver .github/workflows/etl-diario.yml).
+
+Las tareas reciben el resumen de la anterior. Si `validar` falla, ni `cargar` ni `publicar`
+llegan a ejecutarse.
 
 El DAG solo organiza las tareas. La lógica está en el paquete `carburantes`, dentro de src/.
 """
@@ -81,8 +86,13 @@ def precios_carburantes():
         """Sustituye ese día en el almacén, que es de donde lee la API."""
         return pipeline.cargar(resumen, Ajustes.desde_entorno())
 
-    # Cada tarea recibe el resumen de la anterior: extraer -> transformar -> validar -> cargar
-    cargar(validar(transformar(extraer())))
+    @task
+    def publicar(resumen: dict) -> dict:
+        """Guarda las fichas de las gasolineras en MongoDB, para buscar las cercanas."""
+        return pipeline.publicar(resumen, Ajustes.desde_entorno())
+
+    # extraer -> transformar -> validar -> cargar -> publicar
+    publicar(cargar(validar(transformar(extraer()))))
 
 
 precios_carburantes()

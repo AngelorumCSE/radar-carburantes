@@ -21,6 +21,7 @@ dependencies = [
   "sqlalchemy>=2.0",              # Postgres (y SQLite en las pruebas)
   "psycopg[binary]>=3.1",         # el conector de Postgres que usa SQLAlchemy
   "flask>=3.0",                   # la API (aquí y no como extra, para que Vercel la encuentre)
+  "pymongo>=4.6",                 # MongoDB, para buscar gasolineras cerca de un punto
 ]
 
 [project.optional-dependencies]

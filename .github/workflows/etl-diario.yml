@@ -1,7 +1,7 @@
 # Cada mañana, GitHub Actions ejecuta el DAG de Airflow contra el lago de datos y BigQuery de
 # verdad. GitHub hace de reloj, así que no hace falta tener Airflow encendido todo el día: la
 # ejecución dura unos minutos y cuesta 0 €. La configuración (proyecto, bucket...) está en las
-# variables del repositorio y las claves del lago, en sus secretos.
+# variables del repositorio, y las claves del lago y la dirección de MongoDB, en sus secretos.
 name: ETL diario
 
 on:
@@ -75,10 +75,13 @@ jobs:
           # de GitHub, así que la descarga pasa por el relevo de la API, que está en Fráncfort
           CARBURANTES_API_URL: ${{ vars.CARBURANTES_API_URL }}
           CARBURANTES_API_TOKEN: ${{ steps.google.outputs.id_token }}
+          # MongoDB Atlas, con el usuario etl, que solo puede escribir en la base carburantes.
+          # Sin este secreto, el paso publicar no hace nada
+          MONGODB_URI: ${{ secrets.MONGODB_URI }}
         run: |
           # Airflow necesita su base de datos de metadatos; aquí basta un SQLite de usar y tirar
           airflow db migrate
-          # «dags test» ejecuta las cuatro tareas en esta máquina, sin scheduler, y termina con
+          # «dags test» ejecuta las cinco tareas en esta máquina, sin scheduler, y termina con
           # error si alguna falla. Con «fecha» procesa ese día. Sin ella, el que marca el
           # calendario del DAG: el de ayer (o el de anteayer, si alguien lo lanza a mano antes
           # de las 7:00 de Madrid)

@@ -11,6 +11,8 @@
     GET /api/v1/gasolineras/baratas   las gasolineras más baratas
     GET /api/v1/gasolineras/baratas-por-provincia
                                       las más baratas de cada provincia
+    GET /api/v1/gasolineras/cerca     las que están cerca de un punto, ordenadas por
+                                      distancia (sale de MongoDB, ver fichas.py)
     GET /api/v1/gasolineras/<id>      ficha de una gasolinera con todos sus precios
     GET /ministerio/...               relevo hacia la API del Ministerio, solo para el ETL
                                       (ver relevo.py)
@@ -24,12 +26,16 @@ import re
 from datetime import date, timedelta
 
 from flask import Blueprint, Flask, abort, current_app, request
+from pymongo.collection import Collection
+from pymongo.errors import PyMongoError
 from werkzeug.exceptions import HTTPException
 
 from carburantes.almacen import Almacen, crear_almacen
 from carburantes.config import Ajustes
+from carburantes.fichas import abrir_coleccion
 from carburantes.productos import POR_ID, PRODUCTOS
 from carburantes.relevo import relevo
+from carburantes.transformacion import LATITUD_ESPANA, LONGITUD_ESPANA
 
 # Todas las rutas de datos empiezan por /api/v1
 rutas = Blueprint("api", __name__, url_prefix="/api/v1")
@@ -70,6 +76,8 @@ consultas para probar:</p>
     Las tres gasolineras con el gasóleo A más barato de cada provincia</a></li>
 <li><a href="/api/v1/gasolineras/baratas?producto=gasolina_95_e5&amp;provincia=28&amp;limite=5">
     Las cinco gasolineras de Madrid con la gasolina 95 más barata</a></li>
+<li><a href="/api/v1/gasolineras/cerca?lat=36.7213&amp;lon=-4.4214&amp;km=5&amp;producto=gasoleo_a">
+    Las gasolineras a menos de 5 km del centro de Málaga, con el precio del gasóleo A</a></li>
 </ul>
 <p>El código y la explicación están en
 <a href="https://github.com/AngelorumCSE/precios-carburantes-pipeline">GitHub</a>.</p>
@@ -78,14 +86,24 @@ consultas para probar:</p>
 """
 
 
-def create_app(almacen: Almacen | None = None, ajustes: Ajustes | None = None) -> Flask:
-    """Crea la aplicación. Las pruebas le pasan un almacén con datos de ejemplo."""
+def create_app(
+    almacen: Almacen | None = None,
+    ajustes: Ajustes | None = None,
+    fichas: Collection | None = None,
+) -> Flask:
+    """Crea la aplicación. Las pruebas le pasan un almacén con datos de ejemplo y, si hace
+    falta, una colección de MongoDB simulada."""
     ajustes = ajustes or Ajustes.desde_entorno()
     app = Flask(__name__)
     app.json.ensure_ascii = False  # las tildes tal cual, sin convertirlas en códigos
     app.json.sort_keys = False  # los campos, en el orden en que se escriben
     app.json.default = a_json  # las fechas, como "2026-12-10"
     app.extensions["almacen"] = almacen or crear_almacen(ajustes)
+    # Las fichas de MongoDB, para buscar gasolineras cerca de un punto. El cliente se crea
+    # una vez y se reutiliza en todas las peticiones; sin MONGODB_URI no hay colección
+    if fichas is None and ajustes.mongodb_uri:
+        fichas = abrir_coleccion(ajustes.mongodb_uri, espera_ms=5_000)
+    app.extensions["fichas"] = fichas
     app.config["RELEVO_CUENTA"] = ajustes.relevo_cuenta
     app.register_blueprint(rutas)
     app.register_blueprint(relevo)
@@ -152,6 +170,26 @@ def parametro_producto() -> str:
     if producto not in POR_ID:
         abort(400, "Indica un carburante, por ejemplo ?producto=gasoleo_a (ver /api/v1/productos)")
     return producto
+
+
+def parametro_numero(nombre: str, por_defecto: float | None = None) -> float:
+    """Un número de la petición, como ?km=5 o ?lat=36.72. Sin valor por defecto, es
+    obligatorio."""
+    texto = request.args.get(nombre)
+    if not texto and por_defecto is not None:
+        return por_defecto
+    try:
+        return float(texto)
+    except (TypeError, ValueError):
+        abort(400, f"«{nombre}» tiene que ser un número, con punto decimal (36.72)")
+
+
+def parametro_limite() -> int:
+    """Cuántas gasolineras devolver (?limite=10): entre 1 y 100, y 10 si no se indica."""
+    limite = request.args.get("limite", "10")
+    if not limite.isdigit() or not 1 <= int(limite) <= 100:
+        abort(400, "«limite» tiene que ser un número entre 1 y 100")
+    return int(limite)
 
 
 def parametro_provincia() -> str | None:
@@ -227,10 +265,7 @@ def mas_baratas():
     producto = parametro_producto()
     provincia = parametro_provincia()
     fecha = parametro_fecha("fecha", por_defecto=ultima_fecha())
-    limite = request.args.get("limite", "10")
-    if not limite.isdigit() or not 1 <= int(limite) <= 100:
-        abort(400, "«limite» tiene que ser un número entre 1 y 100")
-    filas = almacen().mas_baratas(fecha, producto, provincia, int(limite))
+    filas = almacen().mas_baratas(fecha, producto, provincia, parametro_limite())
     return {
         "fecha": fecha,
         "producto": producto,
@@ -263,6 +298,73 @@ def baratas_por_provincia():
         "producto": producto,
         "por_provincia": int(por_provincia),
         "gasolineras": redondear(filas),
+    }
+
+
+@rutas.get("/gasolineras/cerca")
+def cerca():
+    """Las gasolineras a menos de «km» de un punto que venden un carburante, de la más
+    cercana a la más lejana y con su precio. Sale de MongoDB y no del almacén: es una
+    búsqueda geográfica, y MongoDB tiene un índice para eso (ver fichas.py)."""
+    coleccion = current_app.extensions["fichas"]
+    if coleccion is None:
+        abort(404, "La búsqueda por cercanía necesita MongoDB, y esta API no lo tiene configurado")
+    producto = parametro_producto()
+    lat, lon = parametro_numero("lat"), parametro_numero("lon")
+    en_espana = (
+        LATITUD_ESPANA[0] <= lat <= LATITUD_ESPANA[1]
+        and LONGITUD_ESPANA[0] <= lon <= LONGITUD_ESPANA[1]
+    )
+    if not en_espana:
+        abort(400, "El punto tiene que estar en España, como lat=36.72&lon=-4.42 (Málaga)")
+    km = parametro_numero("km", por_defecto=5)
+    if not 1 <= km <= 50:
+        abort(400, "«km» tiene que estar entre 1 y 50")
+    consulta = [
+        {
+            "$geoNear": {
+                "near": {"type": "Point", "coordinates": [lon, lat]},  # primero la longitud
+                "distanceField": "distancia_m",  # la distancia en metros, ya calculada
+                "maxDistance": km * 1000,
+                "spherical": True,
+                "query": {f"precios.{producto}": {"$exists": True}},  # las que lo venden
+            }
+        },
+        {"$limit": parametro_limite()},  # $geoNear ya las devuelve de cerca a lejos
+        {
+            # Solo lo que se devuelve, para no traer de MongoDB todos los precios
+            "$project": {
+                "rotulo": 1,
+                "direccion": 1,
+                "municipio": 1,
+                "fecha": 1,
+                "distancia_m": 1,
+                f"precios.{producto}": 1,
+            }
+        },
+    ]
+    try:
+        encontradas = list(coleccion.aggregate(consulta))
+    except PyMongoError:
+        abort(503, "Ahora mismo no se puede consultar MongoDB. Prueba dentro de un rato")
+    gasolineras = [
+        {
+            "ideess": g["_id"],
+            "rotulo": g.get("rotulo"),
+            "direccion": g.get("direccion"),
+            "municipio": g.get("municipio"),
+            "distancia_km": round(g["distancia_m"] / 1000, 2),
+            "precio": g["precios"][producto],
+        }
+        for g in encontradas
+    ]
+    return {
+        "fecha": encontradas[0]["fecha"] if encontradas else None,  # el día de las fichas
+        "producto": producto,
+        "lat": lat,
+        "lon": lon,
+        "km": km,
+        "gasolineras": redondear(gasolineras),
     }
 
 

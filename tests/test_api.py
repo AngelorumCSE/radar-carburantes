@@ -1,25 +1,60 @@
-"""Pruebas de la API en Flask con un almacén SQLite con dos días cargados."""
+"""Pruebas de la API en Flask con un almacén SQLite con dos días cargados y una colección
+de MongoDB simulada para la búsqueda por cercanía."""
 
 import html
 import re
+from dataclasses import replace
+from unittest import mock
 
 import pytest
+from pymongo.errors import ServerSelectionTimeoutError
 
 from carburantes.almacen.postgres import AlmacenPostgres
 from carburantes.api import create_app, redondear
 
+# Lo que devuelve MongoDB con las fichas de ejemplo para el punto (36.72, -4.42), en el centro
+# de Málaga, y 10 km: las dos gasolineras más cercanas, con las distancias que calcula $geoNear
+CERCANAS = [
+    {
+        "_id": "4375",
+        "rotulo": "REPSOL",
+        "direccion": "AVENIDA DE VELAZQUEZ, 120",
+        "municipio": "Málaga",
+        "precios": {"gasoleo_a": 1.459},
+        "fecha": "2026-12-10",
+        "distancia_m": 4054.08,
+    },
+    {
+        "_id": "12021",
+        "rotulo": "PLENOIL",
+        "direccion": "CALLE HERMANOS LUMIERE, 1",
+        "municipio": "Málaga",
+        "precios": {"gasoleo_a": 1.299},
+        "fecha": "2026-12-10",
+        "distancia_m": 5320.01,
+    },
+]
+
 
 @pytest.fixture
-def cliente(almacen_con_datos):
+def fichas():
+    """Una colección de MongoDB simulada que devuelve las dos gasolineras de CERCANAS."""
+    coleccion = mock.MagicMock()
+    coleccion.aggregate.return_value = CERCANAS
+    return coleccion
+
+
+@pytest.fixture
+def cliente(almacen_con_datos, fichas):
     """Cliente de pruebas de Flask: hace peticiones sin levantar un servidor."""
-    return create_app(almacen_con_datos).test_client()
+    return create_app(almacen_con_datos, fichas=fichas).test_client()
 
 
 def test_los_enlaces_de_la_portada_funcionan(cliente):
     portada = cliente.get("/")
     assert portada.mimetype == "text/html"
     enlaces = re.findall(r'href="(/[^"]*)"', portada.text)
-    assert len(enlaces) == 7
+    assert len(enlaces) == 8
     for enlace in enlaces:
         # En el HTML los «&» van escritos como «&amp;»
         assert cliente.get(html.unescape(enlace)).status_code == 200, enlace
@@ -98,6 +133,17 @@ def test_ficha_de_una_gasolinera(cliente):
         ("/api/v1/gasolineras/baratas?producto=gasoleo_a&provincia=Malaga", "dos cifras"),
         ("/api/v1/gasolineras/baratas?producto=gasoleo_a&limite=0", "entre 1 y 100"),
         ("/api/v1/precios/evolucion?producto=gasoleo_a&desde=2025-01-01", "como mucho un año"),
+        ("/api/v1/gasolineras/cerca?lat=36.72&lon=-4.42&producto=nada", "Indica un carburante"),
+        ("/api/v1/gasolineras/cerca?lat=36.72&producto=gasoleo_a", "«lon» tiene que ser"),
+        ("/api/v1/gasolineras/cerca?lat=36,72&lon=-4.42&producto=gasoleo_a", "punto decimal"),
+        ("/api/v1/gasolineras/cerca?lat=48.85&lon=2.35&producto=gasoleo_a", "en España"),
+        ("/api/v1/gasolineras/cerca?lat=nan&lon=-4.42&producto=gasoleo_a", "en España"),
+        ("/api/v1/gasolineras/cerca?lat=36.72&lon=-4.42&km=0.5&producto=gasoleo_a", "entre 1 y 50"),
+        ("/api/v1/gasolineras/cerca?lat=36.72&lon=-4.42&km=51&producto=gasoleo_a", "entre 1 y 50"),
+        (
+            "/api/v1/gasolineras/cerca?lat=36.72&lon=-4.42&producto=gasoleo_a&limite=0",
+            "entre 1 y 100",
+        ),
     ],
 )
 def test_parametros_incorrectos(cliente, ruta, mensaje):
@@ -196,3 +242,73 @@ def test_el_redondeo_no_depende_de_la_base_de_datos():
     postgres = redondear([{"precio_medio": 1.4315000000000002}])
     sqlite = redondear([{"precio_medio": 1.4314999999999998}])
     assert postgres == sqlite
+
+
+# --- Gasolineras cercanas (MongoDB) --------------------------------------------------------
+
+
+def test_gasolineras_cerca(cliente, fichas):
+    respuesta = cliente.get(
+        "/api/v1/gasolineras/cerca?lat=36.72&lon=-4.42&km=10&producto=gasoleo_a"
+    )
+    assert respuesta.json == {
+        "fecha": "2026-12-10",
+        "producto": "gasoleo_a",
+        "lat": 36.72,
+        "lon": -4.42,
+        "km": 10.0,
+        "gasolineras": [
+            {
+                "ideess": "4375",
+                "rotulo": "REPSOL",
+                "direccion": "AVENIDA DE VELAZQUEZ, 120",
+                "municipio": "Málaga",
+                "distancia_km": 4.05,
+                "precio": 1.459,
+            },
+            {
+                "ideess": "12021",
+                "rotulo": "PLENOIL",
+                "direccion": "CALLE HERMANOS LUMIERE, 1",
+                "municipio": "Málaga",
+                "distancia_km": 5.32,
+                "precio": 1.299,
+            },
+        ],
+    }
+    # La consulta que llega a MongoDB: primero la longitud, la distancia en metros y solo las
+    # gasolineras que venden ese carburante
+    geo_near, limite, _ = fichas.aggregate.call_args.args[0]
+    assert geo_near["$geoNear"]["near"] == {"type": "Point", "coordinates": [-4.42, 36.72]}
+    assert geo_near["$geoNear"]["maxDistance"] == 10000
+    assert geo_near["$geoNear"]["query"] == {"precios.gasoleo_a": {"$exists": True}}
+    assert limite == {"$limit": 10}
+
+
+def test_gasolineras_cerca_sin_resultados(cliente, fichas):
+    fichas.aggregate.return_value = []
+    datos = cliente.get("/api/v1/gasolineras/cerca?lat=28.46&lon=-16.25&km=1&producto=gnc").json
+    assert (datos["fecha"], datos["gasolineras"]) == (None, [])
+
+
+def test_sin_mongodb_la_busqueda_por_cercania_esta_apagada(almacen_con_datos):
+    cliente = create_app(almacen_con_datos).test_client()  # sin MONGODB_URI
+    respuesta = cliente.get("/api/v1/gasolineras/cerca?lat=36.72&lon=-4.42&producto=gasoleo_a")
+    assert respuesta.status_code == 404
+    assert "necesita MongoDB" in respuesta.json["error"]
+
+
+def test_si_mongodb_no_responde_503(cliente, fichas):
+    fichas.aggregate.side_effect = ServerSelectionTimeoutError("sin conexión")
+    respuesta = cliente.get("/api/v1/gasolineras/cerca?lat=36.72&lon=-4.42&producto=gasoleo_a")
+    assert respuesta.status_code == 503
+    assert "MongoDB" in respuesta.json["error"]
+
+
+def test_con_mongodb_uri_la_api_abre_la_coleccion(almacen_con_datos, ajustes):
+    aplicacion = create_app(
+        almacen_con_datos, replace(ajustes, mongodb_uri="mongodb://nadie.invalid:27017")
+    )
+    coleccion = aplicacion.extensions["fichas"]
+    assert coleccion.full_name == "carburantes.gasolineras"
+    coleccion.database.client.close()

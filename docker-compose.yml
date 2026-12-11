@@ -3,6 +3,7 @@
 #   docker compose up -d --build
 #
 #   Airflow: http://localhost:8080    API: http://localhost:8000/api/v1/estado
+#   MongoDB: mongodb://localhost:27018/carburantes
 #
 # Para usar S3 de AWS y BigQuery de verdad, copia .env.example en .env y cambia las
 # variables (ver el README). Sin .env, todo funciona en local sin cuentas de nube.
@@ -23,6 +24,9 @@ x-configuracion-etl: &configuracion-etl
   BIGQUERY_DATASET: ${BIGQUERY_DATASET:-carburantes}
   GOOGLE_APPLICATION_CREDENTIALS: ${GOOGLE_APPLICATION_CREDENTIALS:-}
   CALIDAD_MIN_ESTACIONES: ${CALIDAD_MIN_ESTACIONES:-7000}
+  # Las fichas de las gasolineras para buscar las cercanas: el MongoDB de aquí abajo o, con
+  # una dirección en .env, otro como MongoDB Atlas
+  MONGODB_URI: ${MONGODB_URI:-mongodb://mongo:27017}
 
 # Parte común de los contenedores de Airflow
 x-airflow: &airflow
@@ -57,6 +61,8 @@ x-airflow: &airflow
       condition: service_healthy
     s3:
       condition: service_healthy
+    mongo:
+      condition: service_healthy
 
 services:
   # Postgres con dos bases de datos: la de Airflow y la del almacén (carburantes)
@@ -85,6 +91,20 @@ services:
       - "5001:5000" # el puerto 5000 lo usa AirPlay en macOS
     healthcheck:
       test: ["CMD", "curl", "--fail", "--silent", "--output", "/dev/null", "http://localhost:5000/moto-api/"]
+      interval: 5s
+      retries: 10
+    restart: unless-stopped
+
+  # MongoDB, con una ficha por gasolinera y sus precios del día, para buscar las que están
+  # cerca de un punto (ver src/carburantes/fichas.py)
+  mongo:
+    image: mongo:8.0
+    volumes:
+      - mongo-datos:/data/db
+    ports:
+      - "27018:27017" # para consultarlo desde tu ordenador (mongosh, Compass...)
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping')"]
       interval: 5s
       retries: 10
     restart: unless-stopped
@@ -165,9 +185,12 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+      mongo:
+        condition: service_healthy
     restart: unless-stopped
 
 # Datos que sobreviven a «docker compose down» (se borran con «docker compose down -v»)
 volumes:
   postgres-datos:
+  mongo-datos:
   airflow-logs:

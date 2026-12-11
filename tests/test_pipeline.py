@@ -1,13 +1,14 @@
-"""Pruebas de los cuatro pasos del ETL, con la API, S3 y el almacén simulados."""
+"""Pruebas de los cinco pasos del ETL, con la API, S3, el almacén y MongoDB simulados."""
 
 from dataclasses import replace
 from datetime import UTC, date, datetime
+from unittest import mock
 
 import pendulum
 import pytest
 import responses
 
-from carburantes import pipeline
+from carburantes import fichas, pipeline
 from carburantes.almacen import crear_almacen
 from carburantes.config import Ajustes
 from carburantes.extraccion import url_del_dia
@@ -28,11 +29,12 @@ def api():
 
 
 def procesar(fecha: date, ajustes: Ajustes) -> dict:
-    """Los cuatro pasos seguidos, como los ejecuta el DAG."""
+    """Los cinco pasos seguidos, como los ejecuta el DAG."""
     resumen = pipeline.extraer(fecha, ajustes)
     resumen = pipeline.transformar(resumen, ajustes)
     resumen = pipeline.validar(resumen, ajustes)
-    return pipeline.cargar(resumen, ajustes)
+    resumen = pipeline.cargar(resumen, ajustes)
+    return pipeline.publicar(resumen, ajustes)
 
 
 def archivos_en_s3(ajustes: Ajustes) -> list[str]:
@@ -66,7 +68,7 @@ def test_sin_intervalo_procesa_ayer():
 # --- El ETL completo ---------------------------------------------------------------------------
 
 
-def test_los_cuatro_pasos(ajustes, aws, api):
+def test_los_cinco_pasos(ajustes, aws, api):
     assert procesar(DIA, ajustes) == {
         "fecha": "2026-12-10",
         "fecha_api": "2026-12-10",
@@ -98,6 +100,31 @@ def test_si_falla_la_calidad_no_se_publica_nada(ajustes, aws, api):
     assert crear_almacen(ajustes).ultima_fecha() is None
 
 
+def test_sin_mongodb_publicar_no_hace_nada(ajustes, aws, api, monkeypatch):
+    abrir = mock.MagicMock()
+    monkeypatch.setattr(fichas, "abrir_coleccion", abrir)
+    procesar(DIA, ajustes)  # los ajustes de las pruebas no tienen MONGODB_URI
+    abrir.assert_not_called()
+
+
+def test_publicar_deja_en_mongodb_las_fichas_del_dia(ajustes, aws, api, monkeypatch):
+    coleccion = mock.MagicMock()
+    coleccion.find_one.return_value = None  # MongoDB no tiene ningún día posterior
+    monkeypatch.setattr(fichas, "abrir_coleccion", lambda uri: coleccion)
+    procesar(DIA, replace(ajustes, mongodb_uri="mongodb://prueba"))
+    operaciones = coleccion.bulk_write.call_args.args[0]
+    assert len(operaciones) == 8
+    coleccion.delete_many.assert_called_once_with({"fecha": {"$ne": "2026-12-10"}})
+
+
+def test_volver_a_procesar_un_dia_pasado_no_tapa_el_ultimo(ajustes, aws, api, monkeypatch):
+    coleccion = mock.MagicMock()
+    coleccion.find_one.return_value = {"_id": "4375"}  # MongoDB ya tiene un día posterior
+    monkeypatch.setattr(fichas, "abrir_coleccion", lambda uri: coleccion)
+    procesar(DIA_ANTERIOR, replace(ajustes, mongodb_uri="mongodb://prueba"))
+    coleccion.bulk_write.assert_not_called()
+
+
 def test_si_la_api_falla_no_se_guarda_nada(ajustes, aws):
     with responses.RequestsMock() as simulada:
         simulada.get(url_del_dia(URL_API, DIA), status=503)
@@ -113,10 +140,12 @@ def test_ajustes_desde_variables_de_entorno(entorno, ajustes, monkeypatch):
     monkeypatch.setenv("S3_ENDPOINT_URL", "")  # vacía: S3 de AWS
     monkeypatch.setenv("CARBURANTES_API_TOKEN", "token-de-google")
     monkeypatch.setenv("RELEVO_CUENTA", "etl@proyecto.iam.gserviceaccount.com")
+    monkeypatch.setenv("MONGODB_URI", "mongodb://mongo:27017")
     leidos = Ajustes.desde_entorno()
     assert leidos.url_api == URL_API
     assert leidos.token_api == "token-de-google"
     assert leidos.relevo_cuenta == "etl@proyecto.iam.gserviceaccount.com"
+    assert leidos.mongodb_uri == "mongodb://mongo:27017"
     assert leidos.s3_crear_bucket is True
     assert leidos.s3_endpoint_url is None
     assert leidos.database_url == ajustes.database_url

@@ -1,6 +1,6 @@
 """Pruebas del DAG de Airflow. Se saltan si Airflow no está instalado.
 
-La última ejecuta el DAG entero con dag.test(), que corre las cuatro tareas en este mismo
+La última ejecuta el DAG entero con dag.test(), que corre las cinco tareas en este mismo
 proceso, así que la API, S3 y el almacén siguen simulados como en el resto de pruebas.
 """
 
@@ -38,13 +38,14 @@ def cargar_dag():
     return bolsa.dags["precios_carburantes"]
 
 
-def test_cuatro_tareas_en_cadena():
+def test_cinco_tareas_en_cadena():
     dag = cargar_dag()
     assert {t.task_id: sorted(t.upstream_task_ids) for t in dag.tasks} == {
         "extraer": [],
         "transformar": ["extraer"],
         "validar": ["transformar"],
         "cargar": ["validar"],
+        "publicar": ["cargar"],
     }
 
 
