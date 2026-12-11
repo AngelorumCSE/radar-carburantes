@@ -6,7 +6,7 @@ import re
 import pytest
 
 from carburantes.almacen.postgres import AlmacenPostgres
-from carburantes.api import create_app
+from carburantes.api import create_app, redondear
 
 
 @pytest.fixture
@@ -19,7 +19,7 @@ def test_los_enlaces_de_la_portada_funcionan(cliente):
     portada = cliente.get("/")
     assert portada.mimetype == "text/html"
     enlaces = re.findall(r'href="(/[^"]*)"', portada.text)
-    assert len(enlaces) == 5
+    assert len(enlaces) == 7
     for enlace in enlaces:
         # En el HTML los «&» van escritos como «&amp;»
         assert cliente.get(html.unescape(enlace)).status_code == 200, enlace
@@ -142,3 +142,57 @@ def test_un_fallo_inesperado_responde_500_en_json(almacen_con_datos, monkeypatch
     respuesta = aplicacion.test_client().get("/api/v1/estado")
     assert respuesta.status_code == 500
     assert respuesta.json == {"error": "Ha fallado algo en el servidor"}
+
+
+def test_variacion_por_provincia(cliente):
+    datos = cliente.get("/api/v1/precios/variacion?producto=gasoleo_a").json
+    assert datos["fecha"] == "2026-12-10"
+    # Las cuatro varían lo mismo, así que el orden entre ellas no está garantizado
+    assert sorted(p["id_provincia"] for p in datos["provincias"]) == ["01", "28", "29", "38"]
+    # El día 9 era 2 céntimos más caro en todas partes
+    assert all(p["precio_variacion"] == -0.02 for p in datos["provincias"])
+
+
+def test_variacion_sin_dia_anterior(cliente):
+    datos = cliente.get("/api/v1/precios/variacion?producto=gasoleo_a&fecha=2026-12-09").json
+    assert datos["provincias"] == []
+
+
+def test_evolucion_trae_la_media_de_7_dias(cliente):
+    url = "/api/v1/precios/evolucion?producto=gasoleo_a&desde=2026-12-10&hasta=2026-12-10"
+    (dia,) = cliente.get(url).json["dias"]
+    # Solo se pide el día 10, pero su media cuenta también el 9, que es 2 céntimos más caro
+    assert dia["precio_media_7_dias"] == pytest.approx(dia["precio_medio"] + 0.01, abs=0.0006)
+
+
+def test_baratas_por_provincia(cliente):
+    url = "/api/v1/gasolineras/baratas-por-provincia?producto=gasoleo_a&por_provincia=1"
+    gasolineras = cliente.get(url).json["gasolineras"]
+    assert [(g["id_provincia"], g["rotulo"], g["precio"]) for g in gasolineras] == [
+        ("01", "ES VITORIA-GASTEIZ", 1.579),
+        ("28", "BALLENOIL", 1.349),
+        ("29", "PLENOIL", 1.299),
+        ("38", "DISA", 1.149),
+    ]
+    assert all(g["puesto"] == 1 for g in gasolineras)
+
+
+def test_baratas_por_provincia_con_tres(cliente):
+    url = "/api/v1/gasolineras/baratas-por-provincia?producto=gasoleo_a&por_provincia=3"
+    gasolineras = cliente.get(url).json["gasolineras"]
+    # Una de Álava, dos de Madrid, tres de Málaga y una de Santa Cruz de Tenerife
+    assert [g["id_provincia"] for g in gasolineras] == ["01", "28", "28", "29", "29", "29", "38"]
+    assert [g["puesto"] for g in gasolineras] == [1, 1, 2, 1, 2, 3, 1]
+
+
+@pytest.mark.parametrize("valor", ["0", "11", "abc"])
+def test_por_provincia_fuera_de_rango(cliente, valor):
+    url = f"/api/v1/gasolineras/baratas-por-provincia?producto=gasoleo_a&por_provincia={valor}"
+    assert cliente.get(url).status_code == 400
+
+
+def test_el_redondeo_no_depende_de_la_base_de_datos():
+    # La misma media, sumada por Postgres y por SQLite, puede diferir en la última cifra
+    postgres = redondear([{"precio_medio": 1.4315000000000002}])
+    sqlite = redondear([{"precio_medio": 1.4314999999999998}])
+    assert postgres == sqlite

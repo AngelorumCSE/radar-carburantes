@@ -5,8 +5,12 @@
     GET /api/v1/estado                almacén en uso y último día cargado
     GET /api/v1/productos             carburantes y sus identificadores
     GET /api/v1/precios/provincias    precio de un carburante en cada provincia
-    GET /api/v1/precios/evolucion     evolución diaria del precio de un carburante
+    GET /api/v1/precios/evolucion     evolución diaria del precio, con la media de 7 días
+    GET /api/v1/precios/variacion     cuánto ha cambiado en cada provincia desde el día
+                                      anterior
     GET /api/v1/gasolineras/baratas   las gasolineras más baratas
+    GET /api/v1/gasolineras/baratas-por-provincia
+                                      las más baratas de cada provincia
     GET /api/v1/gasolineras/<id>      ficha de una gasolinera con todos sus precios
     GET /ministerio/...               relevo hacia la API del Ministerio, solo para el ETL
                                       (ver relevo.py)
@@ -60,6 +64,10 @@ consultas para probar:</p>
     El precio del gasóleo A en cada provincia</a></li>
 <li><a href="/api/v1/precios/evolucion?producto=gasoleo_a&amp;provincia=29">
     La evolución del gasóleo A en Málaga</a></li>
+<li><a href="/api/v1/precios/variacion?producto=gasoleo_a">
+    Cuánto ha cambiado el gasóleo A en cada provincia desde el día anterior</a></li>
+<li><a href="/api/v1/gasolineras/baratas-por-provincia?producto=gasoleo_a&amp;por_provincia=3">
+    Las tres gasolineras con el gasóleo A más barato de cada provincia</a></li>
 <li><a href="/api/v1/gasolineras/baratas?producto=gasolina_95_e5&amp;provincia=28&amp;limite=5">
     Las cinco gasolineras de Madrid con la gasolina 95 más barata</a></li>
 </ul>
@@ -155,9 +163,16 @@ def parametro_provincia() -> str | None:
 
 
 def redondear(filas: list[dict]) -> list[dict]:
-    """Precios con tres decimales, como los publica el Ministerio."""
+    """Precios con tres decimales, como los publica el Ministerio.
+
+    Antes se redondea a nueve decimales. Cada base de datos suma a su manera, y la misma
+    media puede salir 1,43150000000002 en Postgres y 1,43149999999998 en SQLite. Con tres
+    decimales serían 1,432 y 1,431; así salen igual en las tres bases de datos."""
     return [
-        {k: round(v, 3) if k.startswith("precio") and v is not None else v for k, v in f.items()}
+        {
+            k: round(round(v, 9), 3) if k.startswith("precio") and v is not None else v
+            for k, v in f.items()
+        }
         for f in filas
     ]
 
@@ -188,7 +203,8 @@ def precio_por_provincia():
 
 @rutas.get("/precios/evolucion")
 def evolucion():
-    """El precio de un carburante día a día. Si no se pide otro periodo, los últimos 30 días."""
+    """El precio de un carburante día a día, con la media móvil de 7 días. Si no se pide
+    otro periodo, los últimos 30 días."""
     producto = parametro_producto()
     provincia = parametro_provincia()
     hasta = parametro_fecha("hasta", por_defecto=ultima_fecha())
@@ -219,6 +235,33 @@ def mas_baratas():
         "fecha": fecha,
         "producto": producto,
         "provincia": provincia,
+        "gasolineras": redondear(filas),
+    }
+
+
+@rutas.get("/precios/variacion")
+def variacion_por_provincia():
+    """Cuánto ha cambiado el precio medio de cada provincia desde el día cargado anterior."""
+    producto = parametro_producto()
+    fecha = parametro_fecha("fecha", por_defecto=ultima_fecha())
+    filas = almacen().variacion_por_provincia(fecha, producto)
+    return {"fecha": fecha, "producto": producto, "provincias": redondear(filas)}
+
+
+# Flask da prioridad a las rutas fijas, así que esta no choca con /gasolineras/<ideess>
+@rutas.get("/gasolineras/baratas-por-provincia")
+def baratas_por_provincia():
+    """Las gasolineras con el carburante más barato de cada provincia."""
+    producto = parametro_producto()
+    fecha = parametro_fecha("fecha", por_defecto=ultima_fecha())
+    por_provincia = request.args.get("por_provincia", "3")
+    if not por_provincia.isdigit() or not 1 <= int(por_provincia) <= 10:
+        abort(400, "«por_provincia» tiene que ser un número entre 1 y 10")
+    filas = almacen().baratas_por_provincia(fecha, producto, int(por_provincia))
+    return {
+        "fecha": fecha,
+        "producto": producto,
+        "por_provincia": int(por_provincia),
         "gasolineras": redondear(filas),
     }
 

@@ -103,3 +103,21 @@ def test_crear_almacen_de_bigquery():
     assert isinstance(almacen, AlmacenBigQuery)
     clase_cliente.assert_called_once_with(project="mi-proyecto", location="EU")
     assert almacen.tabla("precios") == "mi-proyecto.carburantes.precios"
+
+
+def test_las_consultas_con_ventanas_llegan_a_bigquery_con_sus_parametros(almacen, cliente):
+    cliente.query.return_value.result.return_value = []
+    almacen.variacion_por_provincia(DIA, "gasoleo_a")
+    sql = cliente.query.call_args.args[0]
+    assert "LAG(precio_medio) OVER" in sql
+    assert "fecha BETWEEN @desde AND @fecha" in sql
+    assert ":" not in sql  # ningún parámetro se ha quedado con la forma :nombre
+    parametros = cliente.query.call_args.kwargs["job_config"].query_parameters
+    assert {(p.name, p.type_) for p in parametros} == {
+        ("fecha", "DATE"),
+        ("producto", "STRING"),
+        ("desde", "DATE"),
+    }
+    almacen.baratas_por_provincia(DIA, "gasoleo_a", por_provincia=3)
+    parametros = cliente.query.call_args.kwargs["job_config"].query_parameters
+    assert ("por_provincia", "INT64") in {(p.name, p.type_) for p in parametros}

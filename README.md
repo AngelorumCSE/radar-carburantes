@@ -25,7 +25,8 @@ de ejemplo en la portada, y se actualiza sola cada mañana sin coste (ver
 > and keeps the raw JSON in an S3 data lake. The data is turned into clean Parquet tables with
 > pandas, and they must pass data-quality checks (write-audit-publish) before the day goes into
 > Google BigQuery. Tables are partitioned by date and each load replaces a single partition, so
-> re-runs and backfills never duplicate anything. A small Flask API serves the results. Locally
+> re-runs and backfills never duplicate anything. A small Flask API serves the results, with SQL
+> that uses CTEs and window functions (LAG, ROW_NUMBER and a 7-day moving average). Locally
 > it all runs with Docker Compose, with Postgres and an S3 emulator standing in for the cloud,
 > and GitHub Actions checks every push with a full end-to-end run in Docker. The live version
 > costs nothing: GitHub Actions runs the DAG every morning, Backblaze B2 serves as S3, BigQuery
@@ -84,6 +85,12 @@ En BigQuery las tablas están particionadas por día y agrupadas (clustering) po
 carburante. Cada carga sustituye solo la partición de su día (`precios$20261210` con
 `WRITE_TRUNCATE`), así que repetirla no duplica nada, y tampoco necesita DML, que el sandbox
 gratuito de BigQuery no permite.
+
+Las consultas de la API son las mismas en BigQuery, Postgres y SQLite (con SQLite se hacen
+las pruebas). Por eso las fechas que necesitan, como «seis días antes» para la media móvil,
+se calculan en Python y llegan como parámetros: cada base de datos resta fechas a su manera.
+Y por eso los precios se redondean en Python y no con `ROUND`, que en Postgres no existe para
+números `double precision`.
 
 La API del Ministerio trae un campo por carburante, 23 en total y casi siempre vacíos. En la
 tabla `precios` hay una fila por gasolinera, carburante y día, y solo se guardan los precios
@@ -171,8 +178,10 @@ consultas de ejemplo para quien llega desde el navegador.
 | `GET /api/v1/estado` | El almacén en uso y el último día cargado |
 | `GET /api/v1/productos` | Los carburantes y sus identificadores |
 | `GET /api/v1/precios/provincias?producto=gasoleo_a` | Precio medio, mínimo y máximo en cada provincia |
-| `GET /api/v1/precios/evolucion?producto=gasoleo_a&provincia=29` | Evolución diaria; por defecto, los últimos 30 días (`desde` y `hasta` para elegir otros) |
+| `GET /api/v1/precios/evolucion?producto=gasoleo_a&provincia=29` | Evolución diaria con la media móvil de 7 días; por defecto, los últimos 30 días (`desde` y `hasta` para elegir otros) |
+| `GET /api/v1/precios/variacion?producto=gasoleo_a` | Cuánto ha cambiado el precio medio de cada provincia desde el día cargado anterior, de la que más sube a la que más baja |
 | `GET /api/v1/gasolineras/baratas?producto=gasoleo_a&provincia=29&limite=10` | Las gasolineras más baratas |
+| `GET /api/v1/gasolineras/baratas-por-provincia?producto=gasoleo_a&por_provincia=3` | Las más baratas de cada provincia (de 1 a 10 por provincia) |
 | `GET /api/v1/gasolineras/{id}` | La ficha de una gasolinera con todos sus precios |
 
 `provincia` es el código del INE (29 es Málaga). Un ejemplo con los datos de prueba
@@ -201,6 +210,53 @@ curl "http://localhost:8000/api/v1/gasolineras/baratas?producto=gasoleo_a&provin
   ]
 }
 ```
+
+## Consultas con funciones de ventana
+
+Tres rutas de la API usan algo más que `JOIN` y `GROUP BY`. La de la variación por provincia
+es esta (está en `src/carburantes/almacen/base.py`, con `{precios}` en lugar del nombre de la
+tabla y los valores como parámetros):
+
+```sql
+WITH medias AS (
+    SELECT fecha, id_provincia, AVG(precio) AS precio_medio
+    FROM {precios}
+    WHERE producto = :producto AND fecha BETWEEN :desde AND :fecha
+    GROUP BY fecha, id_provincia
+),
+con_anterior AS (
+    SELECT fecha, id_provincia, precio_medio,
+           LAG(precio_medio) OVER (
+               PARTITION BY id_provincia ORDER BY fecha
+           ) AS precio_anterior
+    FROM medias
+),
+provincias AS (
+    SELECT DISTINCT id_provincia, provincia FROM {estaciones} WHERE fecha = :fecha
+)
+SELECT c.id_provincia, n.provincia, c.precio_medio, c.precio_anterior,
+       c.precio_medio - c.precio_anterior AS precio_variacion
+FROM con_anterior AS c
+JOIN provincias AS n ON n.id_provincia = c.id_provincia
+WHERE c.fecha = :fecha AND c.precio_anterior IS NOT NULL
+ORDER BY precio_variacion DESC, c.id_provincia
+```
+
+`medias` calcula el precio medio de cada provincia y día de la última semana, y `con_anterior`
+usa `LAG` para traer a cada fila el precio del día cargado anterior de la misma provincia
+(por eso lleva `PARTITION BY`). `provincias` solo aporta el nombre de cada provincia. El
+filtro del día pedido va en la consulta final porque el `WHERE` se aplica antes que las
+ventanas: puesto en `medias`, `LAG` no vería ningún día anterior.
+
+Se mira una semana atrás y no solo el día anterior porque un día que no pasa la calidad no
+se carga, y así la comparación se hace con el último día que sí está.
+
+Las otras dos siguen la misma idea. La evolución calcula la media móvil con
+`AVG(precio_medio) OVER (ORDER BY fecha ROWS BETWEEN 6 PRECEDING AND CURRENT ROW)` y empieza
+a leer seis días antes del periodo pedido, para que el primer día también tenga su media. Las
+más baratas de cada provincia numeran las gasolineras con `ROW_NUMBER()` dentro de cada
+provincia y se quedan con los primeros puestos. Es `ROW_NUMBER` y no `RANK` para que un
+empate no devuelva más gasolineras de las pedidas.
 
 ## En la nube, gratis
 

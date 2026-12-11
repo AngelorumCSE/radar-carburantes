@@ -7,7 +7,7 @@ los valores van siempre como parámetros (:fecha, :producto...), nunca pegados a
 consulta, que es como se evita la inyección SQL.
 """
 
-from datetime import date
+from datetime import date, timedelta
 
 import pandas as pd
 
@@ -55,21 +55,106 @@ class Almacen:
         self, producto: str, desde: date, hasta: date, provincia: str | None = None
     ) -> list[dict]:
         """Precio medio, mínimo y máximo de cada día de un periodo, en toda España o en una
-        provincia."""
-        parametros = {"producto": producto, "desde": desde, "hasta": hasta}
+        provincia, con la media móvil de los últimos 7 días cargados.
+
+        La media de un día necesita los seis anteriores, así que la consulta lee desde seis
+        días antes de «desde» y solo al final se queda con el periodo pedido."""
+        parametros = {
+            "producto": producto,
+            "desde": desde,
+            "hasta": hasta,
+            # La resta se hace aquí y no en el SQL, porque cada base de datos la escribe
+            # de una forma distinta
+            "desde_ventana": desde - timedelta(days=6),
+        }
         filtro = ""
         if provincia:
             filtro = "AND id_provincia = :provincia"
             parametros["provincia"] = provincia
+        # dias: el GROUP BY de siempre, una fila por día, pero desde seis días antes.
+        # con_media: a cada día le añade la media de su precio medio y el de las seis filas
+        # anteriores. El filtro del periodo pedido va al final; si fuera en dias, el primer
+        # día no tendría días anteriores con los que hacer la media.
         sql = f"""
-            SELECT fecha, AVG(precio) AS precio_medio, MIN(precio) AS precio_minimo,
-                   MAX(precio) AS precio_maximo, COUNT(*) AS gasolineras
-            FROM {{precios}}
-            WHERE producto = :producto AND fecha BETWEEN :desde AND :hasta {filtro}
-            GROUP BY fecha
-            ORDER BY fecha
+            WITH dias AS (
+                SELECT fecha, AVG(precio) AS precio_medio, MIN(precio) AS precio_minimo,
+                       MAX(precio) AS precio_maximo, COUNT(*) AS gasolineras
+                FROM {{precios}}
+                WHERE producto = :producto AND fecha BETWEEN :desde_ventana AND :hasta {filtro}
+                GROUP BY fecha
+            ),
+            con_media AS (
+                SELECT fecha, precio_medio, precio_minimo, precio_maximo, gasolineras,
+                       AVG(precio_medio) OVER (
+                           ORDER BY fecha ROWS BETWEEN 6 PRECEDING AND CURRENT ROW
+                       ) AS precio_media_7_dias
+                FROM dias
+            )
+            SELECT * FROM con_media WHERE fecha >= :desde ORDER BY fecha
         """
         return self.consultar(sql, **parametros)
+
+    def variacion_por_provincia(self, fecha: date, producto: str) -> list[dict]:
+        """Cuánto ha cambiado el precio medio de cada provincia respecto al día cargado
+        anterior, de la que más sube a la que más baja. Busca ese día hasta una semana atrás,
+        por si alguno no pasó la calidad; sin día anterior, la lista sale vacía."""
+        # medias: precio medio de cada provincia y día de la última semana.
+        # con_anterior: LAG trae, dentro de cada provincia (PARTITION BY), el precio medio
+        # del día cargado anterior. Sin PARTITION BY traería el de otra provincia.
+        # provincias: el nombre de cada provincia, que solo está en estaciones.
+        # La consulta final se queda con el día pedido. No puede filtrarse antes, porque
+        # el WHERE se aplica antes que las ventanas y LAG no vería los días anteriores.
+        sql = """
+            WITH medias AS (
+                SELECT fecha, id_provincia, AVG(precio) AS precio_medio
+                FROM {precios}
+                WHERE producto = :producto AND fecha BETWEEN :desde AND :fecha
+                GROUP BY fecha, id_provincia
+            ),
+            con_anterior AS (
+                SELECT fecha, id_provincia, precio_medio,
+                       LAG(precio_medio) OVER (
+                           PARTITION BY id_provincia ORDER BY fecha
+                       ) AS precio_anterior
+                FROM medias
+            ),
+            provincias AS (
+                SELECT DISTINCT id_provincia, provincia FROM {estaciones} WHERE fecha = :fecha
+            )
+            SELECT c.id_provincia, n.provincia, c.precio_medio, c.precio_anterior,
+                   c.precio_medio - c.precio_anterior AS precio_variacion
+            FROM con_anterior AS c
+            JOIN provincias AS n ON n.id_provincia = c.id_provincia
+            WHERE c.fecha = :fecha AND c.precio_anterior IS NOT NULL
+            ORDER BY precio_variacion DESC, c.id_provincia
+        """
+        return self.consultar(sql, fecha=fecha, producto=producto, desde=fecha - timedelta(days=7))
+
+    def baratas_por_provincia(
+        self, fecha: date, producto: str, por_provincia: int = 3
+    ) -> list[dict]:
+        """Las gasolineras más baratas de cada provincia un día para un carburante."""
+        # ROW_NUMBER numera las gasolineras de cada provincia de la más barata a la más cara;
+        # ideess desempata para que el resultado sea siempre el mismo. El puesto no se puede
+        # filtrar en la misma SELECT que lo calcula, y por eso la numeración va en una CTE.
+        # ROW_NUMBER y no RANK: con RANK, un empate en el último puesto devolvería más filas.
+        sql = """
+            WITH ordenadas AS (
+                SELECT id_provincia, ideess, precio,
+                       ROW_NUMBER() OVER (
+                           PARTITION BY id_provincia ORDER BY precio, ideess
+                       ) AS puesto
+                FROM {precios}
+                WHERE fecha = :fecha AND producto = :producto
+            )
+            SELECT o.id_provincia, e.provincia, o.puesto, o.ideess, e.rotulo, e.municipio,
+                   o.precio
+            FROM ordenadas AS o
+            JOIN {estaciones} AS e ON e.fecha = :fecha AND e.ideess = o.ideess
+            WHERE o.puesto <= :por_provincia
+            ORDER BY o.id_provincia, o.puesto
+        """
+        return self.consultar(sql, fecha=fecha, producto=producto, por_provincia=por_provincia)
 
     def mas_baratas(
         self, fecha: date, producto: str, provincia: str | None = None, limite: int = 10
