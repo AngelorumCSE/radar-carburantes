@@ -1,0 +1,23 @@
+# La API en Render, en su plan gratuito. Render construye la imagen con docker/api.Dockerfile
+# cada vez que cambia la rama main. Tras 15 minutos sin visitas el servicio se duerme, y la
+# primera petición después tarda alrededor de un minuto en responder.
+services:
+  - type: web
+    name: precios-carburantes-api
+    runtime: docker
+    plan: free
+    region: frankfurt
+    dockerfilePath: ./docker/api.Dockerfile
+    dockerContext: .
+    healthCheckPath: /health
+    envVars:
+      - key: PORT
+        value: "8000" # el puerto en el que escucha gunicorn
+      - key: ALMACEN
+        value: bigquery
+      - key: BIGQUERY_PROYECTO
+        value: precios-carburantes-517414
+      # La clave de una cuenta de servicio de solo lectura se sube a mano en Render, como
+      # archivo secreto llamado bigquery.json (no está en el repositorio)
+      - key: GOOGLE_APPLICATION_CREDENTIALS
+        value: /etc/secrets/bigquery.json

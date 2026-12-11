@@ -1,0 +1,105 @@
+# Cada mañana, GitHub Actions ejecuta el DAG de Airflow contra el lago de datos y BigQuery de
+# verdad. GitHub hace de reloj, así que no hace falta tener Airflow encendido todo el día: la
+# ejecución dura unos minutos y cuesta 0 €. La configuración (proyecto, bucket...) está en las
+# variables del repositorio y las claves del lago, en sus secretos.
+name: ETL diario
+
+on:
+  schedule:
+    - cron: "17 6 * * *" # 7:17 en Madrid en invierno y 8:17 en verano (el cron va en UTC)
+  workflow_dispatch:
+    inputs:
+      fecha:
+        description: "Día a procesar (AAAA-MM-DD). Vacío para el de ayer."
+        required: false
+
+permissions:
+  contents: write # para guardar en estado/ el último día cargado
+  id-token: write # para entrar en Google Cloud sin claves (Workload Identity Federation)
+
+concurrency: etl-diario
+
+env:
+  AIRFLOW_VERSION: "3.4.1"
+  PYTHON_VERSION: "3.12"
+
+jobs:
+  etl:
+    name: Cargar el día
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      ALMACEN: bigquery
+      BIGQUERY_PROYECTO: ${{ vars.GCP_PROYECTO }}
+      # El lago es Backblaze B2, que entiende la API de S3: boto3 solo necesita su dirección
+      S3_BUCKET: ${{ vars.S3_BUCKET }}
+      S3_ENDPOINT_URL: ${{ vars.S3_ENDPOINT_URL }}
+      AWS_DEFAULT_REGION: ${{ vars.S3_REGION }}
+      AWS_ACCESS_KEY_ID: ${{ secrets.S3_CLAVE_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.S3_CLAVE_SECRETA }}
+      # Las sumas de comprobación nuevas de boto3, solo si el servicio las pide (S3 de AWS no
+      # las necesita y algunos servicios compatibles no las aceptan)
+      AWS_REQUEST_CHECKSUM_CALCULATION: when_required
+      AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
+      AIRFLOW__CORE__DAGS_FOLDER: ${{ github.workspace }}/dags
+      AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+      - name: Instalar Airflow y el proyecto
+        run: >-
+          pip install "apache-airflow==${AIRFLOW_VERSION}" .
+          --constraint "https://raw.githubusercontent.com/apache/airflow/constraints-${AIRFLOW_VERSION}/constraints-${PYTHON_VERSION}.txt"
+      - name: Entrar en Google Cloud
+        uses: google-github-actions/auth@v3
+        with:
+          workload_identity_provider: ${{ vars.GCP_PROVEEDOR_WIF }}
+          service_account: ${{ vars.GCP_CUENTA_SERVICIO }}
+      - name: Ejecutar el DAG
+        env:
+          FECHA: ${{ inputs.fecha }}
+        run: |
+          airflow db migrate
+          if [ -n "$FECHA" ]; then
+            airflow dags test precios_carburantes --conf "$(jq -cn --arg fecha "$FECHA" '{fecha: $fecha}')"
+          else
+            airflow dags test precios_carburantes
+          fi
+      - name: Apuntar el último día cargado
+        run: |
+          python - <<'EOF'
+          import json
+          from pathlib import Path
+
+          from carburantes.almacen import crear_almacen
+          from carburantes.config import Ajustes
+
+          almacen = crear_almacen(Ajustes.desde_entorno())
+          fecha = almacen.ultima_fecha()
+          sql = "SELECT COUNT(*) AS n FROM {estaciones} WHERE fecha = :fecha"
+          gasolineras = almacen.consultar(sql, fecha=fecha)[0]["n"]
+          # En el formato de las insignias de shields.io, que el README enseña arriba
+          insignia = {
+              "schemaVersion": 1,
+              "label": "último día cargado",
+              "message": f"{fecha} · {gasolineras:,} gasolineras".replace(",", "."),
+              "color": "brightgreen",
+          }
+          Path("estado").mkdir(exist_ok=True)
+          texto = json.dumps(insignia, ensure_ascii=False, indent=2) + "\n"
+          Path("estado/ultima_carga.json").write_text(texto, encoding="utf-8")
+          EOF
+      # Este commit diario también mantiene vivo el workflow: GitHub desactiva los workflows
+      # programados de un repositorio público que pasa 60 días sin actividad
+      - name: Guardarlo en el repositorio
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add estado/ultima_carga.json
+          if git diff --cached --quiet; then exit 0; fi
+          git commit -m "Último día cargado: $(jq -r .message estado/ultima_carga.json)"
+          git pull --rebase
+          git push

@@ -16,6 +16,7 @@ htmlcov/
 
 # Configuración local y secretos
 .env
+gha-creds-*.json
 credenciales/*
 !credenciales/LEEME.md
 

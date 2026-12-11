@@ -11,12 +11,16 @@ DML (DELETE, MERGE...), que el sandbox gratuito de BigQuery no permite.
 Primero se carga precios y después estaciones. Como la API toma como último día el último de
 estaciones, nunca ve un día a medio cargar.
 
+En el sandbox gratuito, que no pide tarjeta, las tablas caducan a los 60 días. Para que no
+desaparezcan, cada carga les alarga la caducidad, y solo se van borrando las particiones de
+hace más de 60 días.
+
 Usa las credenciales de Google por defecto, por ejemplo GOOGLE_APPLICATION_CREDENTIALS con
 la clave de una cuenta de servicio.
 """
 
 import re
-from datetime import date
+from datetime import UTC, date, datetime, timedelta
 
 import pandas as pd
 from google.api_core.exceptions import NotFound
@@ -74,12 +78,17 @@ class AlmacenBigQuery(Almacen):
 
     def preparar(self) -> None:
         """Crea el dataset y las dos tablas, particionadas por día, si no existen."""
-        self.cliente.create_dataset(self.dataset, exists_ok=True)
+        dataset = self.cliente.create_dataset(self.dataset, exists_ok=True)
         for nombre, esquema in ESQUEMAS.items():
             tabla = bigquery.Table(self.tabla(nombre), schema=esquema)
             tabla.time_partitioning = bigquery.TimePartitioning(field="fecha")  # una por día
             tabla.clustering_fields = AGRUPAR_POR[nombre]
-            self.cliente.create_table(tabla, exists_ok=True)
+            tabla = self.cliente.create_table(tabla, exists_ok=True)
+            # Si el dataset pone caducidad a las tablas (el sandbox, 60 días), se renueva
+            if dataset.default_table_expiration_ms:
+                vida = timedelta(milliseconds=dataset.default_table_expiration_ms)
+                tabla.expires = datetime.now(UTC) + vida - timedelta(days=1)
+                self.cliente.update_table(tabla, ["expires"])
 
     def cargar_dia(self, fecha: date, estaciones: pd.DataFrame, precios: pd.DataFrame) -> None:
         datos = {"precios": precios, "estaciones": estaciones}

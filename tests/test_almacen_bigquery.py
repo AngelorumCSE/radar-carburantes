@@ -4,7 +4,7 @@ Comprueban lo que el código le pide a BigQuery: crear tablas particionadas, car
 día solo en su partición y enviar las consultas con sus parámetros.
 """
 
-from datetime import date
+from datetime import UTC, date, datetime, timedelta
 from unittest import mock
 
 import pytest
@@ -22,6 +22,7 @@ def cliente():
     """Un cliente de BigQuery de mentira que apunta las llamadas que recibe."""
     cliente = mock.MagicMock(spec=bigquery.Client)
     cliente.project = "mi-proyecto"
+    cliente.create_dataset.return_value.default_table_expiration_ms = None  # sin caducidad
     return cliente
 
 
@@ -39,6 +40,17 @@ def test_preparar_crea_el_dataset_y_las_tablas_particionadas(almacen, cliente):
     assert set(tablas) == {"precios", "estaciones"}
     assert tablas["precios"].time_partitioning.field == "fecha"
     assert tablas["precios"].clustering_fields == ["id_provincia", "producto"]
+    cliente.update_table.assert_not_called()  # fuera del sandbox, las tablas no caducan
+
+
+def test_en_el_sandbox_alarga_la_caducidad_de_las_tablas(almacen, cliente):
+    sesenta_dias = 60 * 24 * 60 * 60 * 1000  # en milisegundos, como lo da BigQuery
+    cliente.create_dataset.return_value.default_table_expiration_ms = sesenta_dias
+    almacen.preparar()
+    assert cliente.update_table.call_count == 2  # las dos tablas
+    tabla, campos = cliente.update_table.call_args.args
+    assert campos == ["expires"]
+    assert tabla.expires > datetime.now(UTC) + timedelta(days=58)
 
 
 def test_carga_cada_dia_solo_en_su_particion(almacen, cliente):
