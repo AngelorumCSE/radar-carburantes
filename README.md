@@ -9,6 +9,7 @@
 ![BigQuery](https://img.shields.io/badge/BigQuery-669DF6?logo=googlebigquery&logoColor=white)
 ![Amazon S3](https://img.shields.io/badge/Amazon_S3-569A31?logo=amazons3&logoColor=white)
 ![Docker](https://img.shields.io/badge/Docker_Compose-2496ED?logo=docker&logoColor=white)
+[![Licencia MIT](https://img.shields.io/badge/licencia-MIT-green)](LICENSE)
 
 Cada mañana, este proyecto guarda los precios de todas las gasolineras de España (unas
 11.500) y los publica en una API REST. Es la parte de datos de
@@ -454,3 +455,5 @@ wsgi.py, vercel.json             la API publicada en Vercel
   Cloud con tokens OIDC.
 - Un cuadro de mando en Looker Studio sobre las tablas de BigQuery.
 - Avisar por correo o por Slack cuando un día no pase la calidad.
+
+Autor: Ángel Carlos Soler Encinas · Licencia [MIT](LICENSE)
