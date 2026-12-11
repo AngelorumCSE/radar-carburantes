@@ -1,0 +1,29 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+build/
+dist/
+
+# Pruebas y herramientas
+.pytest_cache/
+.ruff_cache/
+.coverage
+coverage.xml
+htmlcov/
+
+# Configuración local y secretos
+.env
+credenciales/*
+!credenciales/LEEME.md
+
+# Airflow en local (fuera de Docker)
+airflow-home/
+logs/
+
+# Sistema
+.DS_Store
+.idea/
+.vscode/

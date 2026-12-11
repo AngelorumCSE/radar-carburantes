@@ -1,0 +1,61 @@
+"""Configuración del proyecto, leída de variables de entorno.
+
+Cambiando solo estas variables, el mismo código funciona:
+  - en local, con Docker: Postgres como almacén y un simulador de S3;
+  - en la nube: S3 de AWS y BigQuery;
+  - en las pruebas: SQLite y S3 simulado.
+
+Todas las variables están explicadas en .env.example.
+"""
+
+import os
+from dataclasses import dataclass
+
+# API REST de precios de carburantes del Ministerio. También está publicada en
+# sedeaplicaciones.minetur.gob.es, pero ese dominio respondía con error 503 (dic. 2026).
+URL_API_MINISTERIO = (
+    "https://energia.serviciosmin.gob.es/ServiciosRESTCarburantes/PreciosCarburantes"
+)
+
+
+def _variable(nombre: str, por_defecto=None):
+    """El valor de una variable de entorno, o el valor por defecto si no existe o está vacía."""
+    return os.environ.get(nombre, "").strip() or por_defecto
+
+
+@dataclass(frozen=True)
+class Ajustes:
+    """Toda la configuración. Los valores por defecto sirven para trabajar en local."""
+
+    url_api: str = URL_API_MINISTERIO
+
+    # Lago de datos en S3
+    s3_bucket: str = "precios-carburantes"
+    s3_endpoint_url: str | None = None  # None: S3 de AWS; una URL: un simulador local
+    s3_crear_bucket: bool = False  # crear el bucket si no existe (solo en local)
+    aws_region: str = "eu-south-2"  # la región de AWS en España
+
+    # Almacén de datos: "postgres" o "bigquery"
+    almacen: str = "postgres"
+    database_url: str = "postgresql+psycopg://carburantes:carburantes@localhost:5432/carburantes"
+    bigquery_proyecto: str | None = None  # None: el proyecto de las credenciales de Google
+    bigquery_dataset: str = "carburantes"
+
+    # Si llegan menos gasolineras, la descarga se da por incompleta (hoy hay unas 11.500)
+    min_estaciones: int = 7000
+
+    @classmethod
+    def desde_entorno(cls) -> "Ajustes":
+        """Crea los ajustes a partir de las variables de entorno."""
+        return cls(
+            url_api=_variable("CARBURANTES_API_URL", cls.url_api),
+            s3_bucket=_variable("S3_BUCKET", cls.s3_bucket),
+            s3_endpoint_url=_variable("S3_ENDPOINT_URL"),
+            s3_crear_bucket=_variable("S3_CREAR_BUCKET", "false").lower() == "true",
+            aws_region=_variable("AWS_DEFAULT_REGION", cls.aws_region),
+            almacen=_variable("ALMACEN", cls.almacen),
+            database_url=_variable("DATABASE_URL", cls.database_url),
+            bigquery_proyecto=_variable("BIGQUERY_PROYECTO"),
+            bigquery_dataset=_variable("BIGQUERY_DATASET", cls.bigquery_dataset),
+            min_estaciones=int(_variable("CALIDAD_MIN_ESTACIONES", cls.min_estaciones)),
+        )
