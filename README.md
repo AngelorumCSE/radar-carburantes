@@ -35,15 +35,14 @@ de ejemplo en la portada, y se actualiza sola cada mañana sin coste (ver
 ## Cómo funciona
 
 ```mermaid
-flowchart LR
-  M["API REST del Ministerio"] --> X
+flowchart TD
+  M["API REST del Ministerio"] --> dag
   subgraph dag ["DAG de Airflow (cada mañana)"]
     direction LR
     X[extraer] --> T[transformar] --> V[validar] -->|si pasa la calidad| C[cargar]
   end
-  X -.->|JSON bruto| S3[("Lago de datos en S3")]
-  T -.->|Parquet| S3
-  C --> BQ[("BigQuery")]
+  dag -.->|"JSON bruto y Parquet"| S3[("Lago de datos en S3")]
+  dag -->|"el día, ya validado"| BQ[("BigQuery")]
   BQ --> F["API REST en Flask"]
 ```
 
@@ -237,19 +236,15 @@ sequenceDiagram
   participant G as Google Cloud
   participant V as API en Vercel
   participant M as Ministerio
-  participant B2 as Backblaze B2
-  participant BQ as BigQuery
   GH->>G: token OIDC de esta ejecución
-  G-->>GH: credenciales temporales y token de identidad
+  G-->>GH: credenciales y token de identidad
   GH->>V: extraer pide /ministerio/... con el token
-  V->>G: pide las claves públicas y comprueba la firma
+  V->>G: comprueba la firma del token
   V->>M: la misma petición, desde Fráncfort
+  Note right of M: solo acepta<br/>conexiones de la UE
   M-->>V: el día entero (unos 12 MB de JSON)
   V-->>GH: el JSON comprimido (menos de 1 MB)
-  GH->>B2: extraer guarda bruto/ y transformar, procesado/
-  GH->>B2: validar relee las tablas y comprueba la calidad
-  GH->>BQ: cargar sustituye la partición del día
-  GH->>GH: commit de estado/ultima_carga.json en el repositorio
+  Note over GH,G: el DAG sigue en la máquina de GitHub:<br/>guarda en B2, valida y carga en BigQuery
 ```
 
 GitHub Actions hace de reloj. Cada mañana, a las 7:17 en invierno y a las 8:17 en verano, el
@@ -401,7 +396,7 @@ llama a quién:
 
 ```mermaid
 flowchart LR
-  DAG["dags/precios_carburantes.py<br/>el DAG y sus cuatro tareas"] --> PIPE["pipeline.py<br/>los cuatro pasos"]
+  DAG["el DAG de Airflow<br/>(carpeta dags/)"] --> PIPE["pipeline.py<br/>los cuatro pasos"]
   PIPE --> EXT["extraccion.py<br/>descarga del Ministerio"]
   PIPE --> TRA["transformacion.py<br/>del JSON a las tablas"]
   PIPE --> CAL["calidad.py<br/>comprobaciones"]
@@ -410,7 +405,7 @@ flowchart LR
   EST["estado.py<br/>la insignia"] --> ALM
   WSGI["wsgi.py<br/>entrada en Vercel"] --> API["api.py<br/>la API en Flask"]
   API --> ALM
-  API --> REL["relevo.py<br/>relevo hacia el Ministerio"]
+  API --> REL["relevo.py<br/>hacia el Ministerio"]
 ```
 
 Para seguir un día de principio a fin, empieza por el DAG y sigue las flechas.
