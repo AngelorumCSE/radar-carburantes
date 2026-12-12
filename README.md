@@ -398,6 +398,9 @@ acabar. Antes de apagarse, `python -m carburantes.estado` apunta el último día
 `estado/ultima_carga.json`, que es lo que enseña la insignia de arriba. Ese commit diario
 evita además que GitHub desactive el workflow, cosa que hace con los programados de los
 repositorios públicos que pasan 60 días sin actividad.
+GitHub tampoco garantiza la hora de las ejecuciones programadas y alguna vez se salta una,
+así que hay una segunda a las 14:41 (15:41 en verano). Si se ejecutan las dos, la segunda
+vuelve a cargar el mismo día sin duplicar nada.
 
 El ETL entra en Google Cloud sin guardar ninguna clave (pasos 1 y 2). En cada ejecución,
 GitHub firma un token que Google cambia por credenciales temporales de la cuenta de servicio
