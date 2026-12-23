@@ -1,4 +1,4 @@
-# Cada mañana, GitHub Actions ejecuta el DAG de Airflow contra el lago de datos, BigQuery y
+# Cada día, GitHub Actions ejecuta el DAG de Airflow contra el lago de datos, BigQuery y
 # MongoDB Atlas de verdad. GitHub hace de reloj, así que no hace falta tener Airflow encendido
 # todo el día: la ejecución dura unos minutos y cuesta 0 €. La configuración (proyecto,
 # bucket...) está en las variables del repositorio, y las claves del lago y la dirección de
@@ -7,7 +7,7 @@ name: ETL diario
 
 on:
   schedule:
-    - cron: "17 6 * * *" # 7:17 en Madrid en invierno y 8:17 en verano (el cron va en UTC)
+    - cron: "17 6 * * *" # 7:17 en Madrid en invierno y 8:17 en verano, si GitHub no se retrasa
     # Segunda hora por si GitHub se salta la primera, que a veces pasa. Si se ejecutan las
     # dos, la segunda vuelve a cargar el mismo día y no duplica nada.
     - cron: "41 13 * * *" # 14:41 en invierno y 15:41 en verano

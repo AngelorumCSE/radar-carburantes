@@ -18,7 +18,7 @@ si es cara o barata y si está subiendo o bajando.
 
 <a href="https://precios-carburantes.vercel.app"><img src="docs/web.png" alt="El mapa, con el histórico de una gasolinera de Madrid"></a>
 
-Los precios son los oficiales. Cada mañana, un proceso recoge los de todas las gasolineras de
+Los precios son los oficiales. Cada día, un proceso recoge los de todas las gasolineras de
 España (unas 11.500), comprueba que están bien y los guarda junto a los de los días anteriores.
 Funciona solo y no cuesta nada.
 
@@ -26,10 +26,10 @@ Funciona solo y no cuesta nada.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/esquema-oscuro.png">
-  <img src="docs/esquema-claro.png" alt="Airflow recoge cada mañana los precios del Ministerio, los limpia y los guarda en S3, BigQuery y MongoDB. De ahí los leen la API en FastAPI y el mapa en React.">
+  <img src="docs/esquema-claro.png" alt="Airflow recoge cada día los precios del Ministerio, los limpia y los guarda en S3, BigQuery y MongoDB. De ahí los leen la API en FastAPI y el mapa en React.">
 </picture>
 
-El proceso de cada mañana tiene cinco pasos:
+El proceso diario tiene cinco pasos:
 
 1. **Extraer.** Descarga del Ministerio el listado del día anterior, 12 MB de JSON, y guarda una
    copia tal cual en S3.
@@ -111,7 +111,7 @@ que un día llega desde la descarga hasta la API.
 | [`src/carburantes/api.py`](src/carburantes/api.py) | La API |
 | [`web/`](web/) | El mapa |
 | [`tests/`](tests/) | Las pruebas |
-| [`.github/workflows/`](.github/workflows/) | Lo que hace GitHub: las pruebas en cada cambio y el proceso de cada mañana |
+| [`.github/workflows/`](.github/workflows/) | Lo que hace GitHub: las pruebas en cada cambio y la carga de cada día |
 
 En [docs/detalles.md](docs/detalles.md) están el resto de consultas SQL, las rutas de la API, cómo
 funciona en la nube sin pagar y las manías de la API del Ministerio.
@@ -119,7 +119,7 @@ funciona en la nube sin pagar y las manías de la API del Ministerio.
 ## In English
 
 A map of the cheapest petrol stations in Spain, with the daily price history of each one. Every
-morning an Apache Airflow DAG downloads the official prices of some 11,500 stations, keeps the raw
+day an Apache Airflow DAG downloads the official prices of some 11,500 stations, keeps the raw
 files in an S3 data lake, checks them and loads them into BigQuery (history) and MongoDB (nearby
 search). A FastAPI service feeds the React map. It runs unattended on free tiers.
 

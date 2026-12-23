@@ -78,7 +78,7 @@ export default function App() {
           <p className="fecha">
             Precios del <strong>{formatearFecha(datos.fecha)}</strong>
             <br />
-            Se actualizan cada mañana con los del día anterior
+            Se actualizan cada día con los del anterior
           </p>
         )}
       </header>

@@ -106,9 +106,10 @@ está aquí, sino en BigQuery.
 
 Ninguno pide tarjeta.
 
-**No hay un Airflow encendido todo el día.** Cada mañana, GitHub instala Airflow en una máquina suya,
-ejecuta el DAG con `airflow dags test` y la apaga. Tarda unos dos minutos. Como GitHub no garantiza la
-hora y alguna vez se salta una ejecución, hay una segunda por la tarde.
+**Airflow no está siempre encendido.** Cada día, GitHub lo instala en una máquina suya, ejecuta el DAG con
+`airflow dags test` y la apaga. Tarda unos dos minutos. GitHub no garantiza la hora: suele ir con retraso
+y alguna vez se salta una ejecución. Por eso hay una segunda, que vuelve a cargar el mismo día sin
+duplicar nada.
 
 **Google no necesita una clave guardada en GitHub.** En cada ejecución, GitHub firma un token y Google lo
 cambia por unas credenciales temporales. Solo funciona desde este repositorio.
