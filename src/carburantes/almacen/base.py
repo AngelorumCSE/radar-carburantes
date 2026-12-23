@@ -193,3 +193,26 @@ class Almacen:
             fecha=fecha,
         )
         return {**filas[0], "precios": precios}
+
+    def evolucion_gasolinera(
+        self, ideess: str, producto: str, desde: date, hasta: date
+    ) -> list[dict]:
+        """El precio de una gasolinera cada día de un periodo y, al lado, la media de su
+        provincia ese día, para saber si es cara o barata."""
+        # con_media: a cada precio le añade la media de su provincia ese día. Con GROUP BY se
+        # perderían las filas de cada gasolinera; la ventana las conserva.
+        # La gasolinera se elige en la consulta final. Si se filtrara antes, la media sería la
+        # de una sola gasolinera, porque el WHERE se aplica antes que las ventanas.
+        sql = """
+            WITH con_media AS (
+                SELECT fecha, ideess, precio,
+                       AVG(precio) OVER (PARTITION BY fecha, id_provincia) AS precio_provincia
+                FROM {precios}
+                WHERE producto = :producto AND fecha BETWEEN :desde AND :hasta
+            )
+            SELECT fecha, precio, precio_provincia
+            FROM con_media
+            WHERE ideess = :ideess
+            ORDER BY fecha
+        """
+        return self.consultar(sql, ideess=ideess, producto=producto, desde=desde, hasta=hasta)

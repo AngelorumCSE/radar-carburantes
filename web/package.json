@@ -1,0 +1,22 @@
+{
+  "name": "radar-carburantes-web",
+  "private": true,
+  "version": "2.0.0",
+  "description": "Web de Radar de carburantes: el mapa de las gasolineras más baratas y el histórico de cada una.",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "test": "node --test"
+  },
+  "dependencies": {
+    "leaflet": "^1.9.4",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "react-leaflet": "^5.0.0"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-react": "^6.4.0",
+    "vite": "^8.4.5"
+  }
+}

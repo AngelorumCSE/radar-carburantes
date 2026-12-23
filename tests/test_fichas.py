@@ -41,6 +41,7 @@ def test_la_ficha_de_una_gasolinera(del_dia):
         "municipio": "Málaga",
         "provincia": "Málaga",
         "id_provincia": "29",
+        "horario": "L-D: 24H",
         "ubicacion": {"type": "Point", "coordinates": [-4.474472, 36.700583]},
         # El gasóleo B a 0,001 €/l se descartó al transformar
         "precios": {"gasoleo_a": 1.299, "gasolina_95_e5": 1.399},

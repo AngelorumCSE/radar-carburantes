@@ -2,7 +2,8 @@
 #
 #   docker compose up -d --build
 #
-#   Airflow: http://localhost:8080    API: http://localhost:8000/api/v1/estado
+#   Web: http://localhost:8000    API: http://localhost:8000/docs
+#   Airflow: http://localhost:8080
 #   MongoDB: mongodb://localhost:27018/carburantes
 #
 # Para usar S3 de AWS y BigQuery de verdad, copia .env.example en .env y cambia las
@@ -170,7 +171,7 @@ services:
       airflow-init:
         condition: service_completed_successfully
 
-  # La API en Flask, que consulta el almacén y MongoDB
+  # La web del mapa y la API en FastAPI, que consulta el almacén y MongoDB
   api:
     build:
       context: .

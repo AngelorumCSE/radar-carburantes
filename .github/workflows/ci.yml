@@ -39,10 +39,27 @@ jobs:
       - name: Pruebas, con al menos un 90 % del código cubierto
         run: pytest --cov --cov-report=term --cov-fail-under=90
 
+  web:
+    name: Web (Node)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci
+      - run: npm test
+      - run: npm run build
+
   docker:
     name: Docker de principio a fin
     runs-on: ubuntu-latest
-    needs: pruebas
+    needs: [pruebas, web]
     env:
       # Añade una API del Ministerio simulada, para no depender de la de verdad
       COMPOSE_FILE: docker-compose.yml:docker/ci/docker-compose.ci.yml
@@ -99,6 +116,12 @@ jobs:
           done
           curl -s "$url"
           exit 1
+      - name: La web se abre y el histórico de una gasolinera tiene un día
+        run: |
+          curl -fs http://localhost:8000/ | grep "<title>Radar de carburantes</title>"
+          url="http://localhost:8000/api/v1/gasolineras/12021/evolucion?producto=gasoleo_a"
+          curl -fs "$url" | jq .
+          test "$(curl -fs "$url" | jq '.dias | length')" -eq 1
       - name: Registros si algo falla
         if: failure()
         run: docker compose logs --tail=200

@@ -6,7 +6,7 @@ AIRFLOW_VERSION := 3.4.1
 PYTHON_VERSION := 3.12
 RESTRICCIONES := https://raw.githubusercontent.com/apache/airflow/constraints-$(AIRFLOW_VERSION)/constraints-$(PYTHON_VERSION).txt
 
-.PHONY: instalar pruebas estilo arrancar parar cargar-dias
+.PHONY: instalar pruebas pruebas-web estilo arrancar parar cargar-dias
 
 instalar:  # instala el proyecto, Airflow y las herramientas de pruebas (en un entorno virtual)
 	pip install "apache-airflow==$(AIRFLOW_VERSION)" -e ".[api,dev]" --constraint "$(RESTRICCIONES)"
@@ -14,11 +14,14 @@ instalar:  # instala el proyecto, Airflow y las herramientas de pruebas (en un e
 pruebas:  # ejecuta las pruebas y mide la cobertura
 	pytest --cov
 
+pruebas-web:  # ejecuta las pruebas de la web (hace falta Node)
+	cd web && npm ci && npm test
+
 estilo:  # revisa el estilo del código
 	ruff check .
 	ruff format --check .
 
-arrancar:  # levanta Airflow, Postgres, MongoDB, el simulador de S3 y la API
+arrancar:  # levanta Airflow, Postgres, MongoDB, el simulador de S3, la API y la web
 	docker compose up -d --build
 
 parar:  # para los contenedores (los datos de Postgres y MongoDB se conservan)

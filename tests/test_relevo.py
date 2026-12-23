@@ -4,14 +4,13 @@ La comprobación de los tokens de Google y la API del Ministerio se simulan, as�
 prueba sale a Internet.
 """
 
-import gzip
-
 import pytest
 import requests
 import responses
+from fastapi.testclient import TestClient
 
 from carburantes import relevo
-from carburantes.api import create_app
+from carburantes.api import app
 from carburantes.config import AUDIENCIA_RELEVO, URL_API_MINISTERIO, Ajustes
 
 CUENTA_ETL = "etl-carburantes@proyecto.iam.gserviceaccount.com"
@@ -20,9 +19,13 @@ CON_TOKEN = {"Authorization": "Bearer token-de-google"}
 
 
 @pytest.fixture
-def cliente(almacen):
+def cliente():
     """La API con el relevo encendido para la cuenta del ETL."""
-    return create_app(almacen, Ajustes(relevo_cuenta=CUENTA_ETL)).test_client()
+    app.dependency_overrides = {
+        Ajustes.desde_entorno: lambda: Ajustes(relevo_cuenta=CUENTA_ETL),
+    }
+    yield TestClient(app)
+    app.dependency_overrides = {}
 
 
 @pytest.fixture
@@ -44,8 +47,9 @@ def test_reenvia_la_respuesta_del_ministerio_comprimida(cliente, google):
     responses.get(f"{URL_API_MINISTERIO}/{RUTA}", body=b'{"Fecha": "10/12/2026"}')
     respuesta = cliente.get(f"/ministerio/{RUTA}", headers=CON_TOKEN)
     assert respuesta.status_code == 200
+    # El cliente ve la cabecera y descomprime solo, como hará requests en el ETL
     assert respuesta.headers["Content-Encoding"] == "gzip"
-    assert gzip.decompress(respuesta.data) == b'{"Fecha": "10/12/2026"}'
+    assert respuesta.content == b'{"Fecha": "10/12/2026"}'
 
 
 @responses.activate
@@ -53,7 +57,7 @@ def test_reenvia_tambien_los_errores_del_ministerio(cliente, google):
     responses.get(f"{URL_API_MINISTERIO}/{RUTA}", status=400, body=b"Fecha posterior a ayer")
     respuesta = cliente.get(f"/ministerio/{RUTA}", headers=CON_TOKEN)
     assert respuesta.status_code == 400
-    assert gzip.decompress(respuesta.data) == b"Fecha posterior a ayer"
+    assert respuesta.content == b"Fecha posterior a ayer"
 
 
 @responses.activate
@@ -61,19 +65,19 @@ def test_si_el_ministerio_no_responde_devuelve_502(cliente, google):
     responses.get(f"{URL_API_MINISTERIO}/{RUTA}", body=requests.ConnectTimeout("sin respuesta"))
     respuesta = cliente.get(f"/ministerio/{RUTA}", headers=CON_TOKEN)
     assert respuesta.status_code == 502
-    assert "no responde" in respuesta.json["error"]
+    assert "no responde" in respuesta.json()["detail"]
 
 
 def test_sin_token_responde_403(cliente, google):
     respuesta = cliente.get(f"/ministerio/{RUTA}")
     assert respuesta.status_code == 403
-    assert "solo atiende al ETL" in respuesta.json["error"]
+    assert "solo atiende al ETL" in respuesta.json()["detail"]
 
 
 def test_con_un_token_falso_responde_403(cliente, google):
     respuesta = cliente.get(f"/ministerio/{RUTA}", headers={"Authorization": "Bearer otro"})
     assert respuesta.status_code == 403
-    assert "No se ha podido validar" in respuesta.json["error"]
+    assert "No se ha podido validar" in respuesta.json()["detail"]
 
 
 @pytest.mark.parametrize(
@@ -83,9 +87,9 @@ def test_un_token_de_otra_cuenta_responde_403(cliente, google, cambio):
     google.update(cambio)
     respuesta = cliente.get(f"/ministerio/{RUTA}", headers=CON_TOKEN)
     assert respuesta.status_code == 403
-    assert "no es de la cuenta del ETL" in respuesta.json["error"]
+    assert "no es de la cuenta del ETL" in respuesta.json()["detail"]
 
 
-def test_sin_cuenta_configurada_el_relevo_esta_apagado(almacen, google):
-    cliente = create_app(almacen, Ajustes()).test_client()
+def test_sin_cuenta_configurada_el_relevo_esta_apagado(cliente, google):
+    app.dependency_overrides[Ajustes.desde_entorno] = lambda: Ajustes()
     assert cliente.get(f"/ministerio/{RUTA}", headers=CON_TOKEN).status_code == 403

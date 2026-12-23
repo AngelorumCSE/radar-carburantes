@@ -5,6 +5,8 @@ credenciales
 tests
 infra
 docs
+web/node_modules
+web/dist
 **/__pycache__
 **/*.py[cod]
 *.egg-info

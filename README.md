@@ -5,21 +5,24 @@
 [![Último día cargado](https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2FAngelorumCSE%2Fradar-carburantes%2Fmain%2Festado%2Fultima_carga.json)](https://precios-carburantes.vercel.app/api/v1/estado)
 ![Python](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)
 ![Apache Airflow](https://img.shields.io/badge/Apache_Airflow-3.4-017CEE?logo=apacheairflow&logoColor=white)
-![Flask](https://img.shields.io/badge/Flask-3.1-000000?logo=flask&logoColor=white)
+![FastAPI](https://img.shields.io/badge/FastAPI-0.165-009688?logo=fastapi&logoColor=white)
+![React](https://img.shields.io/badge/React-19-20232A?logo=react&logoColor=61DAFB)
 ![BigQuery](https://img.shields.io/badge/BigQuery-669DF6?logo=googlebigquery&logoColor=white)
 ![Amazon S3](https://img.shields.io/badge/Amazon_S3-569A31?logo=amazons3&logoColor=white)
 ![MongoDB](https://img.shields.io/badge/MongoDB-47A248?logo=mongodb&logoColor=white)
 ![Docker](https://img.shields.io/badge/Docker_Compose-2496ED?logo=docker&logoColor=white)
 [![Licencia MIT](https://img.shields.io/badge/licencia-MIT-green)](LICENSE)
 
-Cada mañana, este proyecto recoge los precios de todas las gasolineras de España (unas
-11.500), los guarda junto a los de los días anteriores y los sirve en una API REST que
-también sabe buscar las gasolineras que hay cerca de un punto. Es la parte de datos de
-[gasolineras-cercanas](https://github.com/AngelorumCSE/gasolineras-cercanas): aquella web
-enseña los precios de ahora mismo y aquí se construye el histórico para poder analizarlo.
+Un mapa con las gasolineras más baratas cerca de ti y el precio de cada una día a día, para
+saber si es cara o barata y si está subiendo o bajando.
 
-La API está publicada en https://precios-carburantes.vercel.app, con consultas de ejemplo en
-la portada. Se actualiza sola cada mañana y no cuesta nada (ver
+**Pruébalo en https://precios-carburantes.vercel.app**
+
+![El mapa de Radar de carburantes, con el histórico de una gasolinera de Madrid](docs/web.png)
+
+Detrás hay un proyecto de datos completo. Cada mañana recoge los precios de todas las
+gasolineras de España (unas 11.500), los guarda junto a los de los días anteriores y los sirve
+en una API REST, que es de donde lee la web. Funciona solo y no cuesta nada (ver
 [En la nube, gratis](#en-la-nube-gratis)).
 
 > *English summary.* A daily batch pipeline for Spanish fuel prices. An Apache Airflow 3 DAG
@@ -27,8 +30,9 @@ la portada. Se actualiza sola cada mañana y no cuesta nada (ver
 > lake, turns it into clean Parquet tables with pandas and runs data-quality checks before
 > the day goes into BigQuery, where tables are partitioned by date and each load replaces a
 > single partition. A last task writes one MongoDB document per station, with a 2dsphere
-> index for nearby searches. A Flask API serves the data, with SQL that uses CTEs and window
-> functions (LAG, ROW_NUMBER and a 7-day moving average) and a `$geoNear` aggregation.
+> index for nearby searches. A FastAPI service exposes the data, with SQL that uses CTEs and
+> window functions (LAG, ROW_NUMBER and a 7-day moving average) and a `$geoNear` aggregation. A
+> React map shows the cheapest stations around you and the daily price history of each one.
 > Everything runs locally with Docker Compose, the CI runs an end-to-end test in Docker, and
 > the live version costs nothing: GitHub Actions, Backblaze B2, the BigQuery sandbox, MongoDB
 > Atlas and Vercel in Frankfurt, which also relays the daily download because the Ministry
@@ -48,9 +52,10 @@ llevan carpeta están en `src/carburantes/`.
 | Almacén | BigQuery, particionado por día; Postgres en local | `almacen/` |
 | SQL avanzado | CTE y funciones de ventana: `LAG`, `ROW_NUMBER` y una media móvil | `almacen/base.py` |
 | Base de datos NoSQL | MongoDB, con un índice geográfico y `$geoNear` | `fichas.py` |
-| API REST | Flask, con las respuestas y los errores en JSON | `api.py` |
-| Pruebas y CI | pytest y ruff; GitHub Actions exige un 90 % de cobertura y lo prueba todo en Docker | `tests/` y `.github/workflows/ci.yml` |
-| Despliegue | GitHub Actions, Backblaze B2, BigQuery, MongoDB Atlas y Vercel, sin coste | `.github/workflows/etl-diario.yml` y `wsgi.py` |
+| API REST | FastAPI, con la documentación interactiva en `/docs` | `api.py` |
+| Web | React con un mapa de Leaflet; la gráfica es SVG, sin librerías | `web/` |
+| Pruebas y CI | pytest, ruff y las pruebas de la web en Node; GitHub Actions exige un 90 % de cobertura y lo prueba todo en Docker | `tests/` y `.github/workflows/ci.yml` |
+| Despliegue | GitHub Actions, Backblaze B2, BigQuery, MongoDB Atlas y Vercel, sin coste | `.github/workflows/etl-diario.yml` y `asgi.py` |
 
 ## Cómo funciona
 
@@ -64,8 +69,9 @@ flowchart TD
   dag -.->|"JSON bruto y Parquet"| S3[("Lago de datos en S3")]
   dag -->|"el día, ya validado"| BQ[("BigQuery")]
   dag -->|"una ficha por gasolinera"| MG[("MongoDB")]
-  BQ --> F["API REST en Flask"]
+  BQ -->|"histórico"| F["API REST en FastAPI"]
   MG -->|"gasolineras cercanas"| F
+  F --> W["Web con el mapa"]
 ```
 
 Un DAG de Airflow procesa cada mañana el día anterior en cinco tareas. Se entienden mejor
@@ -186,9 +192,9 @@ catálogo de carburantes está en `src/carburantes/productos.py`.
 
 ## La API
 
-Si no se indica `fecha=AAAA-MM-DD`, las rutas usan el último día cargado. Todas responden en
-JSON, también los errores, menos la portada (`/`), una página con consultas de ejemplo para
-quien llega desde el navegador.
+La forma más rápida de probarla es [/docs](https://precios-carburantes.vercel.app/docs), una
+página que FastAPI crea sola con todas las rutas, sus parámetros y un botón para lanzarlas. Si
+no se indica `fecha=AAAA-MM-DD`, las rutas usan el último día cargado.
 
 | Ruta | Qué devuelve |
 |---|---|
@@ -201,8 +207,14 @@ quien llega desde el navegador.
 | `GET /api/v1/gasolineras/baratas-por-provincia?producto=gasoleo_a&por_provincia=3` | Las más baratas de cada provincia (de 1 a 10 por provincia) |
 | `GET /api/v1/gasolineras/cerca?lat=36.72&lon=-4.42&km=5&producto=gasoleo_a` | Las gasolineras que venden ese carburante a menos de `km` kilómetros de un punto (de 1 a 50), de la más cercana a la más lejana. Sale de MongoDB |
 | `GET /api/v1/gasolineras/{id}` | La ficha de una gasolinera con todos sus precios |
+| `GET /api/v1/gasolineras/{id}/evolucion?producto=gasoleo_a` | El precio de una gasolinera día a día, junto a la media de su provincia; por defecto, los últimos 30 días |
 
-`provincia` es el código del INE (29 es Málaga). Un ejemplo con los datos de prueba:
+`provincia` es el código del INE (29 es Málaga). FastAPI comprueba los parámetros con los tipos
+de cada función: si falta uno o no vale, responde 422 y dice cuál. Las conexiones al almacén y a
+MongoDB llegan a cada ruta con `Depends`, y las pruebas las cambian por unas de ejemplo. Vercel
+guarda cada respuesta una hora, porque los precios solo cambian una vez al día.
+
+Un ejemplo con los datos de prueba:
 
 ```bash
 curl "http://localhost:8000/api/v1/gasolineras/baratas?producto=gasoleo_a&provincia=29&limite=1"
@@ -230,7 +242,7 @@ curl "http://localhost:8000/api/v1/gasolineras/baratas?producto=gasoleo_a&provin
 
 ## Consultas con funciones de ventana
 
-Tres rutas de la API usan algo más que `JOIN` y `GROUP BY`. La de la variación por provincia
+Cuatro rutas de la API usan algo más que `JOIN` y `GROUP BY`. La de la variación por provincia
 es esta (está en `src/carburantes/almacen/base.py`, con `{precios}` en lugar del nombre de la
 tabla y los valores como parámetros):
 
@@ -268,7 +280,9 @@ ventanas: puesto en `medias`, `LAG` no vería ningún día anterior.
 La consulta lee una semana entera, y no solo el día anterior, porque un día que no pasa la
 calidad no se carga. Así la comparación se hace con el último día que sí está.
 
-Las otras dos siguen la misma idea. La evolución calcula la media móvil con
+Las otras tres siguen la misma idea. La evolución de una gasolinera, que es la gráfica de la
+web, pone al lado de cada precio la media de su provincia ese día con
+`AVG(precio) OVER (PARTITION BY fecha, id_provincia)`. La evolución general calcula la media móvil con
 `AVG(precio_medio) OVER (ORDER BY fecha ROWS BETWEEN 6 PRECEDING AND CURRENT ROW)` y empieza
 a leer seis días antes del periodo pedido, para que el primer día también tenga su media. Las
 más baratas de cada provincia numeran las gasolineras con `ROW_NUMBER()` dentro de cada
@@ -297,6 +311,7 @@ por gasolinera:
   "municipio": "Málaga",
   "provincia": "Málaga",
   "id_provincia": "29",
+  "horario": "L-D: 24H",
   "ubicacion": {"type": "Point", "coordinates": [-4.474472, 36.700583]},
   "precios": {"gasoleo_a": 1.299, "gasolina_95_e5": 1.399},
   "fecha": "2026-12-10"
@@ -342,8 +357,8 @@ Todo el código de MongoDB está en `src/carburantes/fichas.py`. Sin `MONGODB_UR
 
 ## En la nube, gratis
 
-La versión publicada funciona sola, sin servidores propios y sin tarjeta de crédito. Se puede
-probar con estas direcciones:
+La versión publicada funciona sola, sin servidores propios y sin tarjeta de crédito. Además de
+la web, se puede probar la API con estas direcciones:
 
 - https://precios-carburantes.vercel.app/api/v1/estado
 - https://precios-carburantes.vercel.app/api/v1/precios/provincias?producto=gasoleo_a
@@ -353,7 +368,7 @@ probar con estas direcciones:
 ```mermaid
 flowchart LR
   GH["GitHub Actions<br/>(cada mañana)"] --> DAG["DAG de Airflow"]
-  DAG -- "descarga por /ministerio" --> V["API en Vercel<br/>(Fráncfort)"]
+  DAG -- "descarga por /ministerio" --> V["Web y API en Vercel<br/>(Fráncfort)"]
   V --> M["API del Ministerio<br/>(solo acepta la UE)"]
   DAG --> B2[("Backblaze B2<br/>(API de S3)")]
   DAG --> BQ[("BigQuery<br/>(sandbox)")]
@@ -368,7 +383,7 @@ flowchart LR
 | Lago de datos | Backblaze B2, con su API de S3 | 10 GB |
 | Almacén | Sandbox de BigQuery | 10 GB y 1 TB de consultas al mes |
 | Búsqueda por cercanía | MongoDB Atlas | Clúster gratuito de 512 MB |
-| API | Vercel | Plan Hobby |
+| Web y API | Vercel | Plan Hobby |
 
 Así va una mañana cualquiera:
 
@@ -412,8 +427,8 @@ El sandbox de BigQuery no pide tarjeta, pero borra las tablas a los 60 días. Ca
 alarga la caducidad, así que lo único que desaparece son las particiones de hace más de 60
 días.
 
-La API corre en Vercel como una función serverless en Fráncfort (`wsgi.py` y `vercel.json`).
-Allí sí hay una clave de Google, la de la cuenta `api-carburantes`, que solo puede leer y
+La web y la API están juntas en Vercel (`asgi.py` y `vercel.json`). La web son archivos
+estáticos y la API, una función serverless en Fráncfort. Allí sí hay una clave de Google, la de la cuenta `api-carburantes`, que solo puede leer y
 lanzar consultas, guardada como secreto en Vercel.
 
 Queda el problema del Ministerio, que no responde fuera de la UE (pasos 3 a 7). Para eso la
@@ -454,7 +469,7 @@ docker compose up -d --build     # o: make arrancar
 ```
 
 - Airflow: http://localhost:8080 (en local se entra sin usuario ni contraseña).
-- API: http://localhost:8000 (la portada, con consultas de ejemplo).
+- Web: http://localhost:8000, y la API en http://localhost:8000/docs.
 - Almacén (Postgres): `localhost:5433`, con base de datos, usuario y contraseña
   `carburantes`.
 - MongoDB: `mongodb://localhost:27018/carburantes`, sin usuario (para mongosh o Compass).
@@ -510,9 +525,10 @@ de tu ordenador, porque en local entra cualquiera sin contraseña.
 ## Pruebas y CI
 
 ```bash
-make instalar   # Airflow 3.4, el proyecto y las herramientas de pruebas
-make pruebas    # pytest con cobertura
-make estilo     # ruff
+make instalar      # Airflow 3.4, el proyecto y las herramientas de pruebas
+make pruebas       # pytest con cobertura
+make pruebas-web   # las de la web, con Node
+make estilo        # ruff
 ```
 
 Las pruebas no salen a Internet ni tocan la nube. La API del Ministerio se simula con
@@ -524,12 +540,14 @@ ejecuta entero, con `dag.test()`.
 En cada `push`, GitHub Actions pasa `ruff` y las pruebas con Airflow 3.4, y exige que
 cubran al menos el 90 % del código. Después levanta todo con Docker y una API del Ministerio
 simulada, espera a que el DAG cargue un día y comprueba que la API lo devuelve, también en la
-búsqueda por cercanía, que lee del MongoDB de docker compose.
+búsqueda por cercanía, que lee del MongoDB de docker compose. Por último mira que se abra la web.
 
 ```mermaid
 flowchart LR
   P["push o pull request"] --> E["estilo: ruff"]
   P --> T["pruebas: pytest<br/>cobertura mínima del 90 %"]
+  P --> W["web: pruebas y compilación"]
+  W --> D
   T --> D["Docker de principio a fin<br/>con la API del Ministerio simulada"]
 ```
 
@@ -548,15 +566,17 @@ flowchart LR
   PIPE --> ALM["almacen/<br/>BigQuery o Postgres"]
   PIPE --> FIC["fichas.py<br/>MongoDB"]
   EST["estado.py<br/>la insignia"] --> ALM
-  WSGI["wsgi.py<br/>entrada en Vercel"] --> API["api.py<br/>la API en Flask"]
+  ASGI["asgi.py<br/>la web y la API juntas"] --> API["api.py<br/>la API en FastAPI"]
+  ASGI --> WEB["web/<br/>el mapa en React"]
+  WEB -.->|"pide los datos"| API
   API --> ALM
   API --> FIC
   API --> REL["relevo.py<br/>hacia el Ministerio"]
 ```
 
 `api.py` no escribe consultas: lee los parámetros de la petición y devuelve JSON. El SQL está
-en `almacen/base.py` y lo de MongoDB, en `fichas.py`. `relevo.py`, `wsgi.py` y `estado.py`
-solo los usa la versión publicada, y en el dibujo faltan `config.py`, que lo usan casi todos,
+en `almacen/base.py` y lo de MongoDB, en `fichas.py`. `relevo.py` y `estado.py` solo los usa
+la versión publicada, y en el dibujo faltan `config.py`, que lo usan casi todos,
 y `productos.py`, el catálogo de carburantes.
 
 ```
@@ -571,17 +591,19 @@ src/carburantes/
   pipeline.py                    los cinco pasos del ETL
   almacen/                       BigQuery, Postgres y las consultas SQL de la API
   fichas.py                      las fichas de las gasolineras en MongoDB y su búsqueda
-  api.py                         la API en Flask
+  api.py                         la API en FastAPI
   relevo.py                      relevo hacia el Ministerio, solo para el ETL
   estado.py                      la insignia del último día cargado
+web/                             la web del mapa: React, Leaflet y sus pruebas
+asgi.py                          junta la web y la API en una sola aplicación
 tests/                           pruebas (pytest) y una respuesta de ejemplo de la API
 docker/                          Dockerfiles, inicio de Postgres y la prueba de la CI
-docs/airflow.png                 la captura de Airflow de este README
+docs/                            las capturas de este README
 infra/aws/politica-iam-s3.json   permisos mínimos de IAM para el bucket
 docker-compose.yml               el entorno local completo
 .github/workflows/               la CI y el ETL diario
 estado/ultima_carga.json         último día cargado (lo escribe el ETL diario)
-wsgi.py, vercel.json             la API publicada en Vercel
+vercel.json                      cómo se publica en Vercel
 ```
 
 ## Ideas para seguir
@@ -593,5 +615,10 @@ wsgi.py, vercel.json             la API publicada en Vercel
   Cloud con tokens OIDC.
 - Un cuadro de mando en Looker Studio sobre las tablas de BigQuery.
 - Avisar por correo o por Slack cuando un día no pase la calidad.
+
+La web del mapa empezó como un proyecto aparte,
+[gasolineras-cercanas](https://github.com/AngelorumCSE/gasolineras-cercanas), que preguntaba los
+precios del momento al Ministerio. Al traerla aquí ganó el histórico, y aquel repositorio está
+archivado.
 
 Autor: Ángel Carlos Soler Encinas · Licencia [MIT](LICENSE)

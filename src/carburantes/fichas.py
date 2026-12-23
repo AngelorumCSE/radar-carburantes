@@ -13,6 +13,7 @@ una ficha por gasolinera, con los precios de ese día dentro:
         "municipio": "Málaga",
         "provincia": "Málaga",
         "id_provincia": "29",
+        "horario": "L-D: 24H",
         "ubicacion": {"type": "Point", "coordinates": [-4.474472, 36.700583]},
         "precios": {"gasoleo_a": 1.299, "gasolina_95_e5": 1.399},
         "fecha": "2026-12-10"
@@ -56,6 +57,7 @@ def crear_fichas(estaciones: pd.DataFrame, precios: pd.DataFrame, fecha: date) -
             "municipio": texto(fila.municipio),
             "provincia": texto(fila.provincia),
             "id_provincia": texto(fila.id_provincia),
+            "horario": texto(fila.horario),
         }
         # En GeoJSON va primero la longitud y después la latitud: al revés, Málaga caería en
         # Tanzania. Las gasolineras sin coordenadas se quedan sin ubicación y el índice
@@ -126,6 +128,9 @@ def buscar_cerca(
                 "rotulo": 1,
                 "direccion": 1,
                 "municipio": 1,
+                "provincia": 1,
+                "horario": 1,
+                "ubicacion": 1,
                 "fecha": 1,
                 "distancia_m": 1,
                 f"precios.{producto}": 1,
@@ -139,6 +144,10 @@ def buscar_cerca(
             "rotulo": g.get("rotulo"),
             "direccion": g.get("direccion"),
             "municipio": g.get("municipio"),
+            "provincia": g.get("provincia"),
+            "horario": g.get("horario"),
+            "latitud": g["ubicacion"]["coordinates"][1],
+            "longitud": g["ubicacion"]["coordinates"][0],
             "distancia_km": round(g["distancia_m"] / 1000, 2),
             "precio": g["precios"][producto],
         }

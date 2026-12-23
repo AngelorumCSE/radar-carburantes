@@ -7,6 +7,9 @@ venv/
 build/
 dist/
 
+# Web
+node_modules/
+
 # Pruebas y herramientas
 .pytest_cache/
 .ruff_cache/

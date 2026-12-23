@@ -1,34 +1,23 @@
-"""API REST en Flask para consultar los precios que carga el ETL.
+"""API REST en FastAPI para consultar los precios que carga el ETL.
 
-    GET /                             portada con enlaces de ejemplo (la única en HTML)
-    GET /health                       comprueba que el servicio está en marcha
-    GET /api/v1/estado                almacén en uso y último día cargado
-    GET /api/v1/productos             carburantes y sus identificadores
-    GET /api/v1/precios/provincias    precio de un carburante en cada provincia
-    GET /api/v1/precios/evolucion     evolución diaria del precio, con la media de 7 días
-    GET /api/v1/precios/variacion     cuánto ha cambiado en cada provincia desde el día
-                                      anterior
-    GET /api/v1/gasolineras/baratas   las gasolineras más baratas
-    GET /api/v1/gasolineras/baratas-por-provincia
-                                      las más baratas de cada provincia
-    GET /api/v1/gasolineras/cerca     las que están cerca de un punto, ordenadas por
-                                      distancia (sale de MongoDB, ver fichas.py)
-    GET /api/v1/gasolineras/<id>      ficha de una gasolinera con todos sus precios
-    GET /ministerio/...               relevo hacia la API del Ministerio, solo para el ETL
-                                      (ver relevo.py)
+La usa la web del mapa (carpeta web/) y la puede usar cualquiera. Todas las rutas, con sus
+parámetros y un botón para probarlas, están en /docs, una página que FastAPI crea sola a
+partir de este archivo.
 
-Si no se indica la fecha (?fecha=AAAA-MM-DD), se usa el último día cargado. Salvo la portada,
-todas las respuestas son JSON, también los errores. En Docker se sirve con gunicorn:
-    gunicorn "carburantes.api:create_app()"
+Aquí no hay SQL. Cada ruta lee los parámetros, llama al almacén (almacen/base.py) o a MongoDB
+(fichas.py) y devuelve el resultado en JSON.
+
+FastAPI revisa los parámetros con los tipos de cada función. Si falta uno o no es válido,
+responde 422 y explica cuál, sin que la función llegue a ejecutarse.
 """
 
-import re
 from datetime import date, timedelta
+from functools import cache
+from typing import Annotated, Literal
 
-from flask import Blueprint, Flask, abort, current_app, request
+from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query, Response
 from pymongo.collection import Collection
 from pymongo.errors import PyMongoError
-from werkzeug.exceptions import HTTPException
 
 from carburantes.almacen import Almacen, crear_almacen
 from carburantes.config import Ajustes
@@ -37,246 +26,139 @@ from carburantes.productos import POR_ID, PRODUCTOS
 from carburantes.relevo import relevo
 from carburantes.transformacion import LATITUD_ESPANA, LONGITUD_ESPANA
 
-# Todas las rutas de datos empiezan por /api/v1
-rutas = Blueprint("api", __name__, url_prefix="/api/v1")
-
-# Flask escribe en inglés los errores que genera él solo, como el de una ruta que no existe.
-# Aquí están en español, igual que los mensajes que escribe la propia API.
-ERRORES_DE_FLASK = {
-    404: "Esa dirección no existe. En la portada (/) hay consultas de ejemplo",
-    405: "Esta API solo admite peticiones GET",
-    500: "Ha fallado algo en el servidor",
-}
-
-# La portada. Quien abre la dirección de la API en el navegador no sabe qué rutas hay, así
-# que se encuentra una página con unas cuantas consultas de ejemplo para pinchar.
-PORTADA = """<!doctype html>
-<html lang="es">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Radar de carburantes</title>
-</head>
-<body style="font-family: system-ui, sans-serif; max-width: 42rem; margin: 2rem auto;
-             padding: 0 1rem; line-height: 1.5">
-<h1>Radar de carburantes</h1>
-<p>Los precios de todas las gasolineras de España, día a día. Cada mañana, un ETL en Airflow
-descarga de la API del Ministerio los del día anterior, y esta API en Flask los sirve en
-JSON. Algunas consultas para probar:</p>
-<ul>
-<li><a href="/api/v1/estado">El último día cargado</a></li>
-<li><a href="/api/v1/productos">Los carburantes y sus identificadores</a></li>
-<li><a href="/api/v1/precios/provincias?producto=gasoleo_a">
-    El precio del gasóleo A en cada provincia</a></li>
-<li><a href="/api/v1/precios/evolucion?producto=gasoleo_a&amp;provincia=29">
-    La evolución del gasóleo A en Málaga</a></li>
-<li><a href="/api/v1/precios/variacion?producto=gasoleo_a">
-    Cuánto ha cambiado el gasóleo A en cada provincia desde el día anterior</a></li>
-<li><a href="/api/v1/gasolineras/baratas-por-provincia?producto=gasoleo_a&amp;por_provincia=3">
-    Las tres gasolineras con el gasóleo A más barato de cada provincia</a></li>
-<li><a href="/api/v1/gasolineras/baratas?producto=gasolina_95_e5&amp;provincia=28&amp;limite=5">
-    Las cinco gasolineras de Madrid con la gasolina 95 más barata</a></li>
-<li><a href="/api/v1/gasolineras/cerca?lat=36.7213&amp;lon=-4.4214&amp;km=5&amp;producto=gasoleo_a">
-    Las gasolineras a menos de 5 km del centro de Málaga, con el precio del gasóleo A</a></li>
-</ul>
-<p>El código y la explicación están en
-<a href="https://github.com/AngelorumCSE/radar-carburantes">GitHub</a>.</p>
-</body>
-</html>
-"""
+# --- Conexiones ------------------------------------------------------------------------------
+# Depends le dice a FastAPI: «antes de entrar en la ruta, llama a esta función y pásame lo que
+# devuelva». Así cada ruta recibe la conexión ya abierta, y las pruebas pueden cambiarla por una
+# base de datos de ejemplo. Con @cache, la conexión se abre una vez y se reutiliza.
 
 
-def create_app(
-    almacen: Almacen | None = None,
-    ajustes: Ajustes | None = None,
-    fichas: Collection | None = None,
-) -> Flask:
-    """Crea la aplicación. Las pruebas le pasan un almacén con datos de ejemplo y, si hace
-    falta, una colección de MongoDB simulada."""
-    ajustes = ajustes or Ajustes.desde_entorno()
-    app = Flask(__name__)
-    app.json.ensure_ascii = False  # las tildes tal cual, sin convertirlas en códigos
-    app.json.sort_keys = False  # los campos, en el orden en que se escriben
-    app.json.default = a_json  # las fechas, como "2026-12-10"
-    app.extensions["almacen"] = almacen or crear_almacen(ajustes)
-    # Las fichas de MongoDB, para buscar gasolineras cerca de un punto. El cliente se crea
-    # una vez y se reutiliza en todas las peticiones; sin MONGODB_URI no hay colección
-    if fichas is None and ajustes.mongodb_uri:
-        fichas = abrir_coleccion(ajustes.mongodb_uri, espera_ms=5_000)
-    app.extensions["fichas"] = fichas
-    app.config["RELEVO_CUENTA"] = ajustes.relevo_cuenta
-    app.register_blueprint(rutas)
-    app.register_blueprint(relevo)
-
-    @app.get("/")
-    def portada():
-        return PORTADA  # Flask envía un texto como HTML
-
-    @app.get("/health")
-    def salud():
-        """Para saber si el servicio está en pie (lo usan Docker y la CI)."""
-        return {"estado": "ok"}
-
-    @app.errorhandler(HTTPException)
-    def error_en_json(error):
-        """Los errores (400, 404...) también en JSON: {"error": "qué ha pasado"}."""
-        mensaje = error.description
-        # Si el mensaje es el que trae Flask de fábrica, se cambia por el de aquí. Los que
-        # escribe la API con abort(404, "...") son distintos y se quedan como están.
-        if mensaje == type(error).description:
-            mensaje = ERRORES_DE_FLASK.get(error.code, mensaje)
-        return {"error": mensaje}, error.code
-
-    return app
+@cache
+def abrir_almacen() -> Almacen:
+    """El almacén con el histórico: BigQuery en la nube y Postgres en local."""
+    return crear_almacen(Ajustes.desde_entorno())
 
 
-def a_json(valor):
-    """Escribe en JSON los valores que Flask no sabe convertir como queremos (las fechas)."""
-    if isinstance(valor, date):
-        return valor.isoformat()
-    raise TypeError(f"No se puede convertir a JSON: {valor!r}")
+@cache
+def abrir_fichas() -> Collection | None:
+    """Las fichas de MongoDB, para buscar cerca de un punto (None si no está configurado)."""
+    uri = Ajustes.desde_entorno().mongodb_uri
+    return abrir_coleccion(uri, espera_ms=5_000) if uri else None
 
 
-# --- Lectura de los parámetros de la petición ----------------------------------------------
+ElAlmacen = Annotated[Almacen, Depends(abrir_almacen)]
+LasFichas = Annotated[Collection | None, Depends(abrir_fichas)]
 
 
-def almacen() -> Almacen:
-    """El almacén que create_app guardó en la aplicación."""
-    return current_app.extensions["almacen"]
+# --- Parámetros que comparten varias rutas ---------------------------------------------------
 
 
-def ultima_fecha() -> date:
-    """El último día cargado. Si todavía no hay ninguno, responde 404."""
-    fecha = almacen().ultima_fecha()
+def elegir_fecha(almacen: ElAlmacen, fecha: date | None = None) -> date:
+    """El día que se pide con ?fecha=2026-12-10 o, si no se pide ninguno, el último cargado."""
+    fecha = fecha or almacen.ultima_fecha()
     if fecha is None:
-        abort(404, "Todavía no hay datos: ejecuta el DAG precios_carburantes en Airflow")
+        raise HTTPException(404, "Todavía no hay datos: ejecuta el DAG precios_carburantes")
     return fecha
 
 
-def parametro_fecha(nombre: str, por_defecto: date) -> date:
-    """Una fecha de la petición (AAAA-MM-DD) o, si no viene, el valor por defecto."""
-    texto = request.args.get(nombre)
-    if not texto:
-        return por_defecto
-    try:
-        return date.fromisoformat(texto)
-    except ValueError:
-        abort(400, f"«{nombre}» tiene que ser una fecha con el formato AAAA-MM-DD")
+def elegir_periodo(
+    almacen: ElAlmacen, desde: date | None = None, hasta: date | None = None
+) -> tuple[date, date]:
+    """El periodo que se pide con ?desde= y ?hasta=. Por defecto, los últimos 30 días."""
+    hasta = elegir_fecha(almacen, hasta)
+    desde = desde or hasta - timedelta(days=29)
+    if not 0 <= (hasta - desde).days <= 366:
+        raise HTTPException(400, "«desde» va antes que «hasta», con un año de diferencia máxima")
+    return desde, hasta
 
 
-def parametro_producto() -> str:
-    """El carburante pedido (?producto=gasoleo_a). Es obligatorio."""
-    producto = request.args.get("producto")
-    if producto not in POR_ID:
-        abort(400, "Indica un carburante, por ejemplo ?producto=gasoleo_a (ver /api/v1/productos)")
-    return producto
+# Nombres cortos para los tipos que se repiten en las rutas
+Fecha = Annotated[date, Depends(elegir_fecha)]
+Periodo = Annotated[tuple[date, date], Depends(elegir_periodo)]
+Carburante = Literal[*POR_ID]  # solo valen los identificadores del catálogo, como gasoleo_a
+Provincia = Annotated[str | None, Query(pattern="^[0-9]{2}$")]  # dos cifras: 29 es Málaga
 
 
-def parametro_numero(nombre: str, por_defecto: float | None = None) -> float:
-    """Un número de la petición, como ?km=5 o ?lat=36.72. Sin valor por defecto, es
-    obligatorio."""
-    texto = request.args.get(nombre)
-    if not texto and por_defecto is not None:
-        return por_defecto
-    try:
-        return float(texto)
-    except (TypeError, ValueError):
-        abort(400, f"«{nombre}» tiene que ser un número, con punto decimal (36.72)")
+# --- Respuestas ------------------------------------------------------------------------------
 
 
-def parametro_entero(nombre: str, por_defecto: int, minimo: int, maximo: int) -> int:
-    """Un número entero de la petición entre dos límites, como ?limite=10. Si no viene, el
-    valor por defecto."""
-    texto = request.args.get(nombre, str(por_defecto))
-    if not texto.isdigit() or not minimo <= int(texto) <= maximo:
-        abort(400, f"«{nombre}» tiene que ser un número entre {minimo} y {maximo}")
-    return int(texto)
-
-
-def parametro_provincia() -> str | None:
-    """El código de provincia (?provincia=29 es Málaga). Es opcional."""
-    provincia = request.args.get("provincia")
-    if provincia and not re.fullmatch(r"\d{2}", provincia):
-        abort(400, "«provincia» es un código de dos cifras, como 29 (Málaga)")
-    return provincia
+def guardar_una_hora(respuesta: Response) -> None:
+    """Los precios cambian una vez al día, así que Vercel guarda cada respuesta una hora
+    (3.600 segundos) y no vuelve a preguntar a la base de datos. Pasada la hora, y durante un
+    día (86.400), sigue dando la guardada al momento mientras pide la nueva."""
+    respuesta.headers["Cache-Control"] = "public, s-maxage=3600, stale-while-revalidate=86400"
 
 
 def redondear(filas: list[dict]) -> list[dict]:
-    """Precios con tres decimales, como los publica el Ministerio.
+    """Deja con tres decimales, como los publica el Ministerio, los campos que empiezan por
+    «precio».
 
-    Antes se redondea a nueve decimales. Cada base de datos suma a su manera, y la misma
-    media puede salir 1,43150000000002 en Postgres y 1,43149999999998 en SQLite. Con tres
-    decimales serían 1,432 y 1,431; así salen igual en las tres bases de datos."""
-    return [
-        {
-            k: round(round(v, 9), 3) if k.startswith("precio") and v is not None else v
-            for k, v in f.items()
-        }
-        for f in filas
-    ]
+    Antes redondea a nueve. Cada base de datos suma a su manera, y la misma media puede salir
+    1,43150000000002 en Postgres y 1,43149999999998 en SQLite: con tres decimales serían 1,432
+    y 1,431. Con los dos redondeos sale lo mismo en todas."""
+    for fila in filas:
+        for campo, valor in fila.items():
+            if campo.startswith("precio") and valor is not None:
+                fila[campo] = round(round(valor, 9), 3)
+    return filas
 
 
 # --- Rutas -----------------------------------------------------------------------------------
 
+rutas = APIRouter(prefix="/api/v1", dependencies=[Depends(guardar_una_hora)])
+
 
 @rutas.get("/estado")
-def estado():
+def estado(almacen: ElAlmacen) -> dict:
     """Qué almacén se está usando y hasta qué día hay datos."""
-    return {"almacen": almacen().nombre, "ultima_fecha": almacen().ultima_fecha()}
+    return {"almacen": almacen.nombre, "ultima_fecha": almacen.ultima_fecha()}
 
 
 @rutas.get("/productos")
-def productos():
-    """El catálogo de carburantes (no consulta el almacén)."""
+def productos() -> dict:
+    """Los carburantes, con el identificador que usan las demás rutas."""
     return {"productos": [{"id": p.id, "nombre": p.nombre, "unidad": p.unidad} for p in PRODUCTOS]}
 
 
 @rutas.get("/precios/provincias")
-def precio_por_provincia():
-    """Precio medio, mínimo y máximo de un carburante en cada provincia un día."""
-    producto = parametro_producto()
-    fecha = parametro_fecha("fecha", por_defecto=ultima_fecha())
-    filas = almacen().precio_por_provincia(fecha, producto)
+def precio_por_provincia(almacen: ElAlmacen, fecha: Fecha, producto: Carburante) -> dict:
+    """Precio medio, mínimo y máximo de un carburante en cada provincia."""
+    filas = almacen.precio_por_provincia(fecha, producto)
     return {"fecha": fecha, "producto": producto, "provincias": redondear(filas)}
 
 
 @rutas.get("/precios/evolucion")
-def evolucion():
-    """El precio de un carburante día a día, con la media móvil de 7 días. Si no se pide
-    otro periodo, los últimos 30 días."""
-    producto = parametro_producto()
-    provincia = parametro_provincia()
-    hasta = parametro_fecha("hasta", por_defecto=ultima_fecha())
-    desde = parametro_fecha("desde", por_defecto=hasta - timedelta(days=29))  # 30 días
-    if desde > hasta or (hasta - desde).days > 366:
-        abort(400, "El periodo va de «desde» a «hasta» y puede durar como mucho un año")
-    filas = almacen().evolucion(producto, desde, hasta, provincia)
+def evolucion(
+    almacen: ElAlmacen, periodo: Periodo, producto: Carburante, provincia: Provincia = None
+) -> dict:
+    """El precio medio de un carburante día a día, con su media de los últimos 7 días, en toda
+    España o en una provincia."""
+    desde, hasta = periodo
     return {
         "producto": producto,
         "provincia": provincia,
         "desde": desde,
         "hasta": hasta,
-        "dias": redondear(filas),
+        "dias": redondear(almacen.evolucion(producto, desde, hasta, provincia)),
     }
 
 
 @rutas.get("/precios/variacion")
-def variacion_por_provincia():
+def variacion_por_provincia(almacen: ElAlmacen, fecha: Fecha, producto: Carburante) -> dict:
     """Cuánto ha cambiado el precio medio de cada provincia desde el día cargado anterior."""
-    producto = parametro_producto()
-    fecha = parametro_fecha("fecha", por_defecto=ultima_fecha())
-    filas = almacen().variacion_por_provincia(fecha, producto)
+    filas = almacen.variacion_por_provincia(fecha, producto)
     return {"fecha": fecha, "producto": producto, "provincias": redondear(filas)}
 
 
 @rutas.get("/gasolineras/baratas")
-def mas_baratas():
-    """Las gasolineras con el carburante más barato, en toda España o en una provincia."""
-    producto = parametro_producto()
-    provincia = parametro_provincia()
-    fecha = parametro_fecha("fecha", por_defecto=ultima_fecha())
-    limite = parametro_entero("limite", por_defecto=10, minimo=1, maximo=100)
-    filas = almacen().mas_baratas(fecha, producto, provincia, limite)
+def mas_baratas(
+    almacen: ElAlmacen,
+    fecha: Fecha,
+    producto: Carburante,
+    provincia: Provincia = None,
+    limite: Annotated[int, Query(ge=1, le=100)] = 10,
+) -> dict:
+    """Las gasolineras más baratas de toda España o de una provincia."""
+    filas = almacen.mas_baratas(fecha, producto, provincia, limite)
     return {
         "fecha": fecha,
         "producto": producto,
@@ -285,14 +167,15 @@ def mas_baratas():
     }
 
 
-# Flask da prioridad a las rutas fijas, así que esta no choca con /gasolineras/<ideess>
 @rutas.get("/gasolineras/baratas-por-provincia")
-def baratas_por_provincia():
-    """Las gasolineras con el carburante más barato de cada provincia."""
-    producto = parametro_producto()
-    fecha = parametro_fecha("fecha", por_defecto=ultima_fecha())
-    por_provincia = parametro_entero("por_provincia", por_defecto=3, minimo=1, maximo=10)
-    filas = almacen().baratas_por_provincia(fecha, producto, por_provincia)
+def baratas_por_provincia(
+    almacen: ElAlmacen,
+    fecha: Fecha,
+    producto: Carburante,
+    por_provincia: Annotated[int, Query(ge=1, le=10)] = 3,
+) -> dict:
+    """Las gasolineras más baratas de cada provincia."""
+    filas = almacen.baratas_por_provincia(fecha, producto, por_provincia)
     return {
         "fecha": fecha,
         "producto": producto,
@@ -302,27 +185,22 @@ def baratas_por_provincia():
 
 
 @rutas.get("/gasolineras/cerca")
-def cerca():
-    """Las gasolineras a menos de «km» de un punto que venden un carburante, de la más
-    cercana a la más lejana y con su precio. Esta ruta no lee del almacén sino de MongoDB,
-    que tiene un índice para las búsquedas geográficas (ver fichas.py)."""
-    coleccion = current_app.extensions["fichas"]
-    if coleccion is None:
-        abort(404, "La búsqueda por cercanía necesita MongoDB, y esta API no lo tiene configurado")
-    producto = parametro_producto()
-    lat, lon = parametro_numero("lat"), parametro_numero("lon")
-    lat_en_espana = LATITUD_ESPANA[0] <= lat <= LATITUD_ESPANA[1]
-    lon_en_espana = LONGITUD_ESPANA[0] <= lon <= LONGITUD_ESPANA[1]
-    if not (lat_en_espana and lon_en_espana):
-        abort(400, "El punto tiene que estar en España, como lat=36.72&lon=-4.42 (Málaga)")
-    km = parametro_numero("km", por_defecto=5)
-    if not 1 <= km <= 50:
-        abort(400, "«km» tiene que estar entre 1 y 50")
-    limite = parametro_entero("limite", por_defecto=10, minimo=1, maximo=100)
+def cerca(
+    fichas: LasFichas,
+    producto: Carburante,
+    lat: Annotated[float, Query(ge=LATITUD_ESPANA[0], le=LATITUD_ESPANA[1])],
+    lon: Annotated[float, Query(ge=LONGITUD_ESPANA[0], le=LONGITUD_ESPANA[1])],
+    km: Annotated[float, Query(ge=1, le=50)] = 5,
+    limite: Annotated[int, Query(ge=1, le=1000)] = 10,
+) -> dict:
+    """Las gasolineras a menos de «km» de un punto, de la más cercana a la más lejana. Sale de
+    MongoDB y no del almacén, porque tiene un índice para buscar por distancia."""
+    if fichas is None:
+        raise HTTPException(404, "Esta búsqueda necesita MongoDB, y aquí no está configurado")
     try:
-        fecha, gasolineras = buscar_cerca(coleccion, lat, lon, km, producto, limite)
-    except PyMongoError:
-        abort(503, "Ahora mismo no se puede consultar MongoDB. Prueba dentro de un rato")
+        fecha, gasolineras = buscar_cerca(fichas, lat, lon, km, producto, limite)
+    except PyMongoError as error:
+        raise HTTPException(503, "MongoDB no responde. Prueba dentro de un rato") from error
     return {
         "fecha": fecha,
         "producto": producto,
@@ -333,12 +211,45 @@ def cerca():
     }
 
 
-@rutas.get("/gasolineras/<ideess>")
-def gasolinera(ideess: str):
-    """La ficha de una gasolinera con todos sus precios de un día."""
-    fecha = parametro_fecha("fecha", por_defecto=ultima_fecha())
-    datos = almacen().gasolinera(ideess, fecha)
+# Esta va después de «baratas» y «cerca» porque FastAPI usa la primera ruta que encaja, y en
+# {ideess} encaja cualquier texto
+@rutas.get("/gasolineras/{ideess}")
+def gasolinera(almacen: ElAlmacen, fecha: Fecha, ideess: str) -> dict:
+    """Los datos de una gasolinera con todos sus precios de un día."""
+    datos = almacen.gasolinera(ideess, fecha)
     if datos is None:
-        abort(404, f"No hay datos de la gasolinera {ideess} el {fecha}")
+        raise HTTPException(404, f"No hay datos de la gasolinera {ideess} el {fecha}")
     datos["precios"] = redondear(datos["precios"])
     return datos
+
+
+@rutas.get("/gasolineras/{ideess}/evolucion")
+def evolucion_de_una_gasolinera(
+    almacen: ElAlmacen, periodo: Periodo, ideess: str, producto: Carburante
+) -> dict:
+    """El precio de una gasolinera día a día, junto a la media de su provincia ese mismo día."""
+    desde, hasta = periodo
+    return {
+        "ideess": ideess,
+        "producto": producto,
+        "desde": desde,
+        "hasta": hasta,
+        "dias": redondear(almacen.evolucion_gasolinera(ideess, producto, desde, hasta)),
+    }
+
+
+# --- La aplicación ---------------------------------------------------------------------------
+
+app = FastAPI(
+    title="Radar de carburantes",
+    description="Los precios de todas las gasolineras de España, día a día.",
+    version="2.0.0",
+)
+app.include_router(rutas)
+app.include_router(relevo)
+
+
+@app.get("/health", include_in_schema=False)
+def salud() -> dict:
+    """Para saber si el servicio está en pie (lo usan Docker y la CI)."""
+    return {"estado": "ok"}
