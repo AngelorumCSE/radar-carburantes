@@ -7,7 +7,7 @@
 #   MongoDB: mongodb://localhost:27018/carburantes
 #
 # Para usar S3 de AWS y BigQuery de verdad, copia .env.example en .env y cambia las
-# variables (ver el README). Sin .env, todo funciona en local sin cuentas de nube.
+# variables (ver docs/detalles.md). Sin .env, todo funciona en local sin cuentas de nube.
 
 name: precios-carburantes
 
