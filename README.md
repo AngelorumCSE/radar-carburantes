@@ -14,7 +14,7 @@
 Un mapa con las gasolineras más baratas cerca de ti y el precio de cada una día a día, para saber
 si es cara o barata y si está subiendo o bajando.
 
-### [Abrir el mapa](https://precios-carburantes.vercel.app)
+<a href="https://precios-carburantes.vercel.app"><img src="docs/boton.svg" alt="Abrir el mapa"></a>
 
 <a href="https://precios-carburantes.vercel.app"><img src="docs/web.png" alt="El mapa, con el histórico de una gasolinera de Madrid"></a>
 
@@ -24,15 +24,10 @@ Funciona solo y no cuesta nada.
 
 ## Cómo funciona
 
-```mermaid
-flowchart LR
-  M["Ministerio"] --> A["Proceso diario<br/>en Airflow"]
-  A --> B[("BigQuery<br/>el histórico")]
-  A --> G[("MongoDB<br/>dónde está cada una")]
-  B --> F["API en<br/>FastAPI"]
-  G --> F
-  F --> W["Mapa en<br/>React"]
-```
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/esquema-oscuro.png">
+  <img src="docs/esquema-claro.png" alt="Airflow recoge cada mañana los precios del Ministerio, los limpia y los guarda en S3, BigQuery y MongoDB. De ahí los leen la API en FastAPI y el mapa en React.">
+</picture>
 
 El proceso de cada mañana tiene cinco pasos:
 
